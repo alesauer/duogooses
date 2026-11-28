@@ -13,6 +13,7 @@ from app.core.errors import (
 )
 from app.extensions import api, cors, db, jwt, limiter
 from app.modules.auth.routes import auth_blp
+from app.modules.content.routes import content_blp
 from app.modules.health.routes import health_blp
 from app.modules.organizations.routes import organizations_blp
 from app.modules.users.routes import users_blp
@@ -53,6 +54,7 @@ def create_app(config_override: dict[str, Any] | None = None) -> Flask:
     api.register_blueprint(auth_blp)
     api.register_blueprint(users_blp)
     api.register_blueprint(organizations_blp)
+    api.register_blueprint(content_blp)
 
     return app
 

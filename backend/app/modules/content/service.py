@@ -1,0 +1,686 @@
+from __future__ import annotations
+
+import re
+import uuid
+from typing import Any
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import selectinload
+
+from app.core.errors import AppError
+from app.core.security import UserAccessContext, record_audit_log
+from app.core.time import isoformat_utc, utcnow
+from app.extensions import db
+from app.modules.content.models import (
+    Activity,
+    ActivityVersion,
+    Competency,
+    LearningPath,
+    Lesson,
+    LessonVersion,
+    Module,
+    Subject,
+    Unit,
+)
+from app.modules.content.schemas import validate_activity_contract
+
+
+def slugify(value: str, prefix: str = "item") -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
+    return cleaned[:110] or f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+def subject_visibility_filter(ctx: UserAccessContext):
+    if ctx.is_platform_admin:
+        return True
+    if ctx.allowed_org_ids:
+        return or_(
+            Subject.organization_id.is_(None),
+            Subject.organization_id.in_(ctx.allowed_org_ids),
+        )
+    return Subject.organization_id.is_(None)
+
+
+def ensure_author_for_org(ctx: UserAccessContext, org_id: uuid.UUID | None) -> None:
+    if not ctx.can_author_in_org(org_id):
+        raise AppError(
+            "FORBIDDEN",
+            "Permissão insuficiente para editar conteúdo neste escopo organizacional.",
+            403,
+        )
+
+
+def resolve_subject_org_id(subject_id: uuid.UUID) -> tuple[Subject, uuid.UUID | None]:
+    subject = db.session.get(Subject, subject_id)
+    if subject is None:
+        raise AppError("NOT_FOUND", "Disciplina não encontrada.", 404)
+    return subject, subject.organization_id
+
+
+def resolve_lesson_subject(lesson: Lesson) -> Subject:
+    mod = db.session.get(Module, lesson.module_id)
+    lp = db.session.get(LearningPath, mod.learning_path_id) if mod else None
+    subj = db.session.get(Subject, lp.subject_id) if lp else None
+    if subj is None:
+        raise AppError("NOT_FOUND", "Disciplina da lição não encontrada.", 404)
+    return subj
+
+
+def sanitize_activity_for_student(
+    *,
+    activity_id: str,
+    activity_version_id: str | None,
+    activity_type: str,
+    difficulty: str,
+    bloom_level: str,
+    prompt: str,
+    instruction: str,
+    content_payload: dict[str, Any],
+    competency_id: str | None,
+    position: int,
+) -> dict[str, Any]:
+    """Strictly omits answer_key and spoiler explanation for student consumption."""
+    payload = dict(content_payload)
+    if activity_type == "ordering" and "items" in payload:
+        items = list(payload["items"])
+        items.sort(key=lambda item: f"{activity_id}:{item['id']}"[::-1])
+        payload["items"] = items
+    elif activity_type == "matching" and "right_items" in payload:
+        right = list(payload["right_items"])
+        right.sort(key=lambda item: f"{activity_id}:{item['id']}"[::-1])
+        payload["right_items"] = right
+
+    return {
+        "id": activity_id,
+        "activity_version_id": activity_version_id,
+        "activity_type": activity_type,
+        "difficulty": difficulty,
+        "bloom_level": bloom_level,
+        "prompt": prompt,
+        "instruction": instruction,
+        "content_payload": payload,
+        "competency_id": competency_id,
+        "position": position,
+    }
+
+
+def serialize_subject_summary(subject: Subject) -> dict[str, Any]:
+    return {
+        "id": str(subject.id),
+        "organization_id": str(subject.organization_id) if subject.organization_id else None,
+        "degree_program_id": (
+            str(subject.degree_program_id) if subject.degree_program_id else None
+        ),
+        "title": subject.title,
+        "slug": subject.slug,
+        "code": subject.code,
+        "description": subject.description,
+        "icon": subject.icon,
+        "accent_color": subject.accent_color,
+        "license_type": subject.license_type,
+        "is_reusable": subject.is_reusable,
+        "status": subject.status,
+        "review_note": subject.review_note,
+        "published_at": isoformat_utc(subject.published_at),
+        "created_at": isoformat_utc(subject.created_at),
+        "updated_at": isoformat_utc(subject.updated_at),
+    }
+
+
+def serialize_activity_author(act: Activity) -> dict[str, Any]:
+    return {
+        "id": str(act.id),
+        "lesson_id": str(act.lesson_id),
+        "competency_id": str(act.competency_id) if act.competency_id else None,
+        "activity_type": act.activity_type,
+        "difficulty": act.difficulty,
+        "bloom_level": act.bloom_level,
+        "prompt": act.prompt,
+        "instruction": act.instruction,
+        "content_payload": act.content_payload,
+        "answer_key": act.answer_key,
+        "explanation": act.explanation,
+        "position": act.position,
+        "ai_generated": act.ai_generated,
+        "updated_at": isoformat_utc(act.updated_at),
+    }
+
+
+def serialize_lesson_author(lesson: Lesson, include_activities: bool = True) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": str(lesson.id),
+        "module_id": str(lesson.module_id),
+        "title": lesson.title,
+        "summary": lesson.summary,
+        "objective": lesson.objective,
+        "content_html": lesson.content_html,
+        "estimated_minutes": lesson.estimated_minutes,
+        "position": lesson.position,
+        "status": lesson.status,
+        "review_note": lesson.review_note,
+        "version_number": lesson.version_number,
+        "published_version_id": (
+            str(lesson.published_version_id) if lesson.published_version_id else None
+        ),
+        "ai_generated": lesson.ai_generated,
+        "published_at": isoformat_utc(lesson.published_at),
+        "updated_at": isoformat_utc(lesson.updated_at),
+    }
+    if include_activities:
+        data["activities"] = [
+            serialize_activity_author(a)
+            for a in sorted(lesson.activities, key=lambda x: x.position)
+        ]
+    return data
+
+
+def build_subject_tree(
+    subject_id: uuid.UUID,
+    ctx: UserAccessContext,
+    *,
+    author_view: bool,
+) -> dict[str, Any]:
+    subject = db.session.scalar(
+        select(Subject)
+        .options(
+            selectinload(Subject.competencies),
+            selectinload(Subject.units)
+            .selectinload(Unit.learning_paths)
+            .selectinload(LearningPath.modules)
+            .selectinload(Module.lessons)
+            .selectinload(Lesson.activities),
+        )
+        .where(Subject.id == subject_id)
+    )
+    if subject is None:
+        raise AppError("NOT_FOUND", "Disciplina não encontrada.", 404)
+
+    if author_view:
+        ensure_author_for_org(ctx, subject.organization_id)
+    else:
+        if not ctx.can_view_org(subject.organization_id):
+            raise AppError("FORBIDDEN", "Acesso negado a esta disciplina.", 403)
+        if subject.status != "published":
+            raise AppError("NOT_FOUND", "Disciplina não publicada.", 404)
+
+    units_out = []
+    for unit in sorted(subject.units, key=lambda u: u.position):
+        paths_out = []
+        for path in sorted(unit.learning_paths, key=lambda p: p.position):
+            if not author_view and path.status == "archived":
+                continue
+            modules_out = []
+            for mod in sorted(path.modules, key=lambda m: m.position):
+                lessons_out = []
+                for ls in sorted(mod.lessons, key=lambda x: x.position):
+                    if not author_view and ls.status != "published":
+                        continue
+                    if author_view:
+                        lessons_out.append(serialize_lesson_author(ls, include_activities=True))
+                    else:
+                        lessons_out.append(
+                            {
+                                "id": str(ls.id),
+                                "module_id": str(ls.module_id),
+                                "title": ls.title,
+                                "summary": ls.summary,
+                                "objective": ls.objective,
+                                "estimated_minutes": ls.estimated_minutes,
+                                "position": ls.position,
+                                "version_number": ls.version_number,
+                                "published_version_id": (
+                                    str(ls.published_version_id)
+                                    if ls.published_version_id
+                                    else None
+                                ),
+                                "activity_count": len(ls.activities),
+                            }
+                        )
+                if not author_view and not lessons_out:
+                    continue
+                modules_out.append(
+                    {
+                        "id": str(mod.id),
+                        "learning_path_id": str(mod.learning_path_id),
+                        "title": mod.title,
+                        "description": mod.description,
+                        "position": mod.position,
+                        "status": mod.status,
+                        "lessons": lessons_out,
+                    }
+                )
+            if not author_view and not modules_out:
+                continue
+            paths_out.append(
+                {
+                    "id": str(path.id),
+                    "unit_id": str(path.unit_id),
+                    "subject_id": str(path.subject_id),
+                    "title": path.title,
+                    "description": path.description,
+                    "position": path.position,
+                    "status": path.status,
+                    "modules": modules_out,
+                }
+            )
+        units_out.append(
+            {
+                "id": str(unit.id),
+                "subject_id": str(unit.subject_id),
+                "title": unit.title,
+                "description": unit.description,
+                "position": unit.position,
+                "status": unit.status,
+                "learning_paths": paths_out,
+            }
+        )
+
+    return {
+        **serialize_subject_summary(subject),
+        "competencies": [
+            {
+                "id": str(c.id),
+                "code": c.code,
+                "name": c.name,
+                "description": c.description,
+                "bloom_level": c.bloom_level,
+            }
+            for c in subject.competencies
+        ],
+        "units": units_out,
+    }
+
+
+def serialize_student_lesson(lesson: Lesson, version: LessonVersion) -> dict[str, Any]:
+    return {
+        "id": str(lesson.id),
+        "module_id": str(lesson.module_id),
+        "lesson_version_id": str(version.id),
+        "version_number": version.version_number,
+        "title": version.title,
+        "summary": version.summary,
+        "objective": version.objective,
+        "content_html": version.content_html,
+        "estimated_minutes": version.estimated_minutes,
+        "preview": False,
+        "activities": [
+            sanitize_activity_for_student(
+                activity_id=str(av.activity_id),
+                activity_version_id=str(av.id),
+                activity_type=av.activity_type,
+                difficulty=av.difficulty,
+                bloom_level=av.bloom_level,
+                prompt=av.prompt,
+                instruction=av.instruction,
+                content_payload=av.content_payload,
+                competency_id=str(av.competency_id) if av.competency_id else None,
+                position=av.position,
+            )
+            for av in sorted(version.activity_versions, key=lambda x: x.position)
+        ],
+    }
+
+
+def publish_lesson_snapshot(lesson: Lesson, ctx: UserAccessContext) -> tuple[Lesson, LessonVersion]:
+    subject = resolve_lesson_subject(lesson)
+    if not ctx.can_publish_in_org(subject.organization_id):
+        raise AppError("FORBIDDEN", "Permissão insuficiente para publicar lições.", 403)
+    if not lesson.activities:
+        raise AppError(
+            "VALIDATION_ERROR", "A lição precisa de ao menos 1 atividade para publicar.", 422
+        )
+
+    has_ai = lesson.ai_generated or any(a.ai_generated for a in lesson.activities)
+    if has_ai and lesson.status != "approved" and not ctx.is_platform_admin:
+        raise AppError(
+            "AI_REVIEW_REQUIRED",
+            "Conteúdo gerado por IA requer aprovação editorial antes da publicação.",
+            409,
+        )
+    if lesson.status not in {"approved", "published"} and not ctx.is_platform_admin:
+        raise AppError(
+            "REVIEW_REQUIRED",
+            "Envie a lição para revisão e aprovação antes de publicar.",
+            409,
+        )
+
+    for act in lesson.activities:
+        validate_activity_contract(act.activity_type, act.content_payload, act.answer_key)
+
+    next_ver = (
+        db.session.scalar(
+            select(func.coalesce(func.max(LessonVersion.version_number), 0)).where(
+                LessonVersion.lesson_id == lesson.id
+            )
+        )
+        or 0
+    ) + 1
+
+    lv = LessonVersion(
+        lesson_id=lesson.id,
+        version_number=next_ver,
+        title=lesson.title,
+        summary=lesson.summary,
+        objective=lesson.objective,
+        content_html=lesson.content_html,
+        estimated_minutes=lesson.estimated_minutes,
+        published_by_id=ctx.user_id,
+    )
+    db.session.add(lv)
+    db.session.flush()
+
+    for pos, act in enumerate(sorted(lesson.activities, key=lambda x: x.position)):
+        db.session.add(
+            ActivityVersion(
+                activity_id=act.id,
+                lesson_version_id=lv.id,
+                competency_id=act.competency_id,
+                version_number=next_ver,
+                activity_type=act.activity_type,
+                difficulty=act.difficulty,
+                bloom_level=act.bloom_level,
+                prompt=act.prompt,
+                instruction=act.instruction,
+                content_payload=dict(act.content_payload),
+                answer_key=dict(act.answer_key),
+                explanation=act.explanation,
+                position=pos,
+            )
+        )
+
+    lesson.status = "published"
+    lesson.version_number = next_ver
+    lesson.published_version_id = lv.id
+    lesson.published_at = utcnow()
+    lesson.reviewed_by_id = lesson.reviewed_by_id or ctx.user_id
+
+    record_audit_log(
+        "content.lesson_published",
+        "lesson",
+        lesson.id,
+        actor_user_id=ctx.user_id,
+        organization_id=subject.organization_id,
+        metadata={"version_number": next_ver, "lesson_version_id": str(lv.id)},
+    )
+    db.session.commit()
+    return lesson, lv
+
+
+def reorder_children(
+    *,
+    entity_type: str,
+    parent_id: uuid.UUID,
+    ordered_ids: list[uuid.UUID],
+    ctx: UserAccessContext,
+) -> list[dict[str, Any]]:
+    org_id: uuid.UUID | None = None
+    if entity_type == "unit":
+        parent = db.session.get(Subject, parent_id)
+        if parent is None:
+            raise AppError("NOT_FOUND", "Disciplina não encontrada.", 404)
+        org_id = parent.organization_id
+        model, col = Unit, Unit.subject_id
+    elif entity_type == "learning_path":
+        parent = db.session.get(Unit, parent_id)
+        if parent is None:
+            raise AppError("NOT_FOUND", "Unidade não encontrada.", 404)
+        _, org_id = resolve_subject_org_id(parent.subject_id)
+        model, col = LearningPath, LearningPath.unit_id
+    elif entity_type == "module":
+        parent = db.session.get(LearningPath, parent_id)
+        if parent is None:
+            raise AppError("NOT_FOUND", "Trilha não encontrada.", 404)
+        _, org_id = resolve_subject_org_id(parent.subject_id)
+        model, col = Module, Module.learning_path_id
+    elif entity_type == "lesson":
+        parent = db.session.get(Module, parent_id)
+        if parent is None:
+            raise AppError("NOT_FOUND", "Módulo não encontrado.", 404)
+        lp = db.session.get(LearningPath, parent.learning_path_id)
+        _, org_id = resolve_subject_org_id(lp.subject_id) if lp else (None, None)
+        model, col = Lesson, Lesson.module_id
+    elif entity_type == "activity":
+        parent = db.session.get(Lesson, parent_id)
+        if parent is None:
+            raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
+        org_id = resolve_lesson_subject(parent).organization_id
+        model, col = Activity, Activity.lesson_id
+    else:
+        raise AppError("INVALID_ENTITY_TYPE", "Tipo inválido para reordenação.", 422)
+
+    ensure_author_for_org(ctx, org_id)
+
+    children = db.session.scalars(select(model).where(col == parent_id)).all()
+    by_id = {c.id: c for c in children}
+    if set(ordered_ids) != set(by_id.keys()) or len(ordered_ids) != len(by_id):
+        raise AppError(
+            "REORDER_MISMATCH",
+            "ordered_ids deve conter exatamente todos os itens filhos do container.",
+            422,
+        )
+
+    out = []
+    for idx, item_id in enumerate(ordered_ids):
+        by_id[item_id].position = idx
+        out.append({"id": str(item_id), "position": idx})
+
+    record_audit_log(
+        "content.reordered",
+        entity_type,
+        parent_id,
+        actor_user_id=ctx.user_id,
+        organization_id=org_id,
+        metadata={"count": len(ordered_ids)},
+    )
+    db.session.commit()
+    return out
+
+
+def duplicate_entity(
+    entity_type: str, entity_id: uuid.UUID, ctx: UserAccessContext
+) -> dict[str, Any]:
+    if entity_type == "lesson":
+        lesson = db.session.scalar(
+            select(Lesson).options(selectinload(Lesson.activities)).where(Lesson.id == entity_id)
+        )
+        if lesson is None:
+            raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
+        subj = resolve_lesson_subject(lesson)
+        ensure_author_for_org(ctx, subj.organization_id)
+        max_pos = (
+            db.session.scalar(
+                select(func.coalesce(func.max(Lesson.position), -1)).where(
+                    Lesson.module_id == lesson.module_id
+                )
+            )
+            + 1
+        )
+        clone = Lesson(
+            module_id=lesson.module_id,
+            title=f"{lesson.title} (Cópia)",
+            summary=lesson.summary,
+            objective=lesson.objective,
+            content_html=lesson.content_html,
+            estimated_minutes=lesson.estimated_minutes,
+            position=max_pos,
+            status="draft",
+            created_by_id=ctx.user_id,
+        )
+        db.session.add(clone)
+        db.session.flush()
+        for act in sorted(lesson.activities, key=lambda x: x.position):
+            db.session.add(
+                Activity(
+                    lesson_id=clone.id,
+                    competency_id=act.competency_id,
+                    activity_type=act.activity_type,
+                    difficulty=act.difficulty,
+                    bloom_level=act.bloom_level,
+                    prompt=act.prompt,
+                    instruction=act.instruction,
+                    content_payload=dict(act.content_payload),
+                    answer_key=dict(act.answer_key),
+                    explanation=act.explanation,
+                    position=act.position,
+                    ai_generated=act.ai_generated,
+                    created_by_id=ctx.user_id,
+                )
+            )
+        db.session.commit()
+        refreshed = db.session.scalar(
+            select(Lesson).options(selectinload(Lesson.activities)).where(Lesson.id == clone.id)
+        )
+        return serialize_lesson_author(refreshed or clone, include_activities=True)
+
+    if entity_type == "subject":
+        bundle = export_subject_bundle(entity_id, ctx)
+        bundle["subject"]["title"] = f"{bundle['subject']['title']} (Cópia)"
+        subj = db.session.get(Subject, entity_id)
+        org_id = subj.organization_id if subj else None
+        imported = import_subject_bundle(bundle, ctx, organization_id=org_id)
+        return build_subject_tree(imported.id, ctx, author_view=True)
+
+    raise AppError("INVALID_ENTITY_TYPE", "Duplicação suportada para 'subject' e 'lesson'.", 422)
+
+
+def export_subject_bundle(subject_id: uuid.UUID, ctx: UserAccessContext) -> dict[str, Any]:
+    tree = build_subject_tree(subject_id, ctx, author_view=True)
+    return {
+        "schema_version": "1.0",
+        "exported_at": isoformat_utc(utcnow()),
+        "subject": tree,
+    }
+
+
+def import_subject_bundle(
+    bundle: dict[str, Any],
+    ctx: UserAccessContext,
+    organization_id: uuid.UUID | None = None,
+) -> Subject:
+    ensure_author_for_org(ctx, organization_id)
+    subj_data = bundle.get("subject") if "subject" in bundle else bundle
+    if not isinstance(subj_data, dict) or not subj_data.get("title"):
+        raise AppError("INVALID_IMPORT", "Bundle JSON inválido: 'title' obrigatório.", 422)
+
+    title = str(subj_data["title"]).strip()
+    subject = Subject(
+        organization_id=organization_id,
+        title=title[:180],
+        slug=f"{slugify(title, 'subject')}-{uuid.uuid4().hex[:6]}",
+        code=str(subj_data.get("code", ""))[:60],
+        description=str(subj_data.get("description", "")),
+        icon=str(subj_data.get("icon", "book-open"))[:60],
+        accent_color=str(subj_data.get("accent_color", "#58CC02"))[:20],
+        license_type=str(subj_data.get("license_type", "institutional"))[:40],
+        is_reusable=bool(subj_data.get("is_reusable", False)),
+        status="draft",
+        created_by_id=ctx.user_id,
+    )
+    db.session.add(subject)
+    db.session.flush()
+
+    comp_map: dict[str, Competency] = {}
+    for c_data in subj_data.get("competencies", []):
+        c_code = str(c_data.get("code") or f"C{len(comp_map) + 1}")[:60]
+        comp = Competency(
+            organization_id=organization_id,
+            subject_id=subject.id,
+            code=c_code,
+            name=str(c_data.get("name", c_code))[:180],
+            description=str(c_data.get("description", "")),
+            bloom_level=str(c_data.get("bloom_level", "understand"))[:30],
+        )
+        db.session.add(comp)
+        db.session.flush()
+        if c_data.get("id"):
+            comp_map[str(c_data["id"])] = comp
+        comp_map[c_code] = comp
+
+    for u_idx, u_data in enumerate(subj_data.get("units", [])):
+        unit = Unit(
+            subject_id=subject.id,
+            title=str(u_data.get("title", f"Unidade {u_idx + 1}"))[:180],
+            description=str(u_data.get("description", "")),
+            position=u_idx,
+            status="draft",
+            created_by_id=ctx.user_id,
+        )
+        db.session.add(unit)
+        db.session.flush()
+
+        for p_idx, p_data in enumerate(u_data.get("learning_paths", [])):
+            lp = LearningPath(
+                unit_id=unit.id,
+                subject_id=subject.id,
+                title=str(p_data.get("title", f"Trilha {p_idx + 1}"))[:180],
+                description=str(p_data.get("description", "")),
+                position=p_idx,
+                status="draft",
+                created_by_id=ctx.user_id,
+            )
+            db.session.add(lp)
+            db.session.flush()
+
+            for m_idx, m_data in enumerate(p_data.get("modules", [])):
+                mod = Module(
+                    learning_path_id=lp.id,
+                    title=str(m_data.get("title", f"Módulo {m_idx + 1}"))[:180],
+                    description=str(m_data.get("description", "")),
+                    position=m_idx,
+                    status="draft",
+                    created_by_id=ctx.user_id,
+                )
+                db.session.add(mod)
+                db.session.flush()
+
+                for l_idx, l_data in enumerate(m_data.get("lessons", [])):
+                    lesson = Lesson(
+                        module_id=mod.id,
+                        title=str(l_data.get("title", f"Lição {l_idx + 1}"))[:200],
+                        summary=str(l_data.get("summary", "")),
+                        objective=str(l_data.get("objective", "")),
+                        content_html=str(l_data.get("content_html", "")),
+                        estimated_minutes=int(l_data.get("estimated_minutes", 5)),
+                        position=l_idx,
+                        status="draft",
+                        created_by_id=ctx.user_id,
+                    )
+                    db.session.add(lesson)
+                    db.session.flush()
+
+                    for a_idx, a_data in enumerate(l_data.get("activities", [])):
+                        v_content, v_key = validate_activity_contract(
+                            a_data["activity_type"],
+                            a_data["content_payload"],
+                            a_data["answer_key"],
+                        )
+                        comp_ref = a_data.get("competency_id") or a_data.get("competency_code")
+                        comp_obj = comp_map.get(str(comp_ref)) if comp_ref else None
+                        db.session.add(
+                            Activity(
+                                lesson_id=lesson.id,
+                                competency_id=comp_obj.id if comp_obj else None,
+                                activity_type=a_data["activity_type"],
+                                difficulty=str(a_data.get("difficulty", "medium")),
+                                bloom_level=str(a_data.get("bloom_level", "understand")),
+                                prompt=str(a_data["prompt"]),
+                                instruction=str(a_data.get("instruction", "")),
+                                content_payload=v_content,
+                                answer_key=v_key,
+                                explanation=str(a_data.get("explanation", "")),
+                                position=a_idx,
+                                ai_generated=bool(a_data.get("ai_generated", False)),
+                                created_by_id=ctx.user_id,
+                            )
+                        )
+
+    record_audit_log(
+        "content.subject_imported",
+        "subject",
+        subject.id,
+        actor_user_id=ctx.user_id,
+        organization_id=organization_id,
+        metadata={"title": subject.title},
+    )
+    db.session.commit()
+    return subject

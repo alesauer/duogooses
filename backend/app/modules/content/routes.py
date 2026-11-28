@@ -1,0 +1,1129 @@
+from __future__ import annotations
+
+import uuid
+from typing import Any, Literal
+
+from flask import jsonify, request
+from flask_smorest import Blueprint
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import selectinload
+
+from app.core.errors import AppError
+from app.core.pagination import paginated_payload, parse_pagination
+from app.core.security import (
+    get_current_access,
+    parse_uuid,
+    record_audit_log,
+    require_auth,
+    require_roles,
+)
+from app.core.time import isoformat_utc, utcnow
+from app.extensions import db
+from app.modules.content.models import (
+    Activity,
+    Competency,
+    DegreeProgram,
+    LearningPath,
+    Lesson,
+    LessonVersion,
+    Module,
+    Subject,
+    Unit,
+)
+from app.modules.content.schemas import CreateActivityPayload, validate_activity_contract
+from app.modules.content.service import (
+    build_subject_tree,
+    duplicate_entity,
+    ensure_author_for_org,
+    export_subject_bundle,
+    import_subject_bundle,
+    publish_lesson_snapshot,
+    reorder_children,
+    resolve_lesson_subject,
+    resolve_subject_org_id,
+    sanitize_activity_for_student,
+    serialize_activity_author,
+    serialize_lesson_author,
+    serialize_student_lesson,
+    serialize_subject_summary,
+    slugify,
+    subject_visibility_filter,
+)
+
+content_blp = Blueprint(
+    "content",
+    __name__,
+    url_prefix="/api/v1",
+    description="Student catalog and Content Builder authoring/editorial endpoints",
+)
+
+
+class DegreeProgramCreate(BaseModel):
+    organization_id: str | None = None
+    title: str = Field(min_length=2, max_length=180)
+    code: str = Field(default="", max_length=60)
+    description: str = Field(default="", max_length=2000)
+
+
+class SubjectCreate(BaseModel):
+    organization_id: str | None = None
+    degree_program_id: str | None = None
+    title: str = Field(min_length=2, max_length=180)
+    code: str = Field(default="", max_length=60)
+    description: str = Field(default="", max_length=2000)
+    icon: str = Field(default="book-open", max_length=60)
+    accent_color: str = Field(default="#58CC02", max_length=20)
+    license_type: str = Field(default="institutional", max_length=40)
+    is_reusable: bool = False
+
+
+class SubjectUpdate(BaseModel):
+    degree_program_id: str | None = None
+    title: str | None = Field(default=None, min_length=2, max_length=180)
+    code: str | None = Field(default=None, max_length=60)
+    description: str | None = Field(default=None, max_length=2000)
+    icon: str | None = Field(default=None, max_length=60)
+    accent_color: str | None = Field(default=None, max_length=20)
+    license_type: str | None = Field(default=None, max_length=40)
+    is_reusable: bool | None = None
+
+
+class CompetencyCreate(BaseModel):
+    subject_id: str
+    code: str = Field(min_length=1, max_length=60)
+    name: str = Field(min_length=2, max_length=180)
+    description: str = Field(default="", max_length=1000)
+    bloom_level: Literal["remember", "understand", "apply", "analyze", "evaluate", "create"] = (
+        "understand"
+    )
+
+
+class ContainerCreate(BaseModel):
+    title: str = Field(min_length=2, max_length=180)
+    description: str = Field(default="", max_length=2000)
+
+
+class ContainerUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=2, max_length=180)
+    description: str | None = Field(default=None, max_length=2000)
+
+
+class LessonCreate(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    summary: str = Field(default="", max_length=1000)
+    objective: str = Field(default="", max_length=2000)
+    content_html: str = Field(default="", max_length=50000)
+    estimated_minutes: int = Field(default=5, ge=1, le=180)
+
+
+class LessonUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=2, max_length=200)
+    summary: str | None = Field(default=None, max_length=1000)
+    objective: str | None = Field(default=None, max_length=2000)
+    content_html: str | None = Field(default=None, max_length=50000)
+    estimated_minutes: int | None = Field(default=None, ge=1, le=180)
+
+
+class ActivityUpdate(BaseModel):
+    competency_id: str | None = None
+    activity_type: (
+        Literal["multiple_choice", "true_false", "matching", "ordering", "flashcard", "fill_blank"]
+        | None
+    ) = None
+    difficulty: Literal["easy", "medium", "hard"] | None = None
+    bloom_level: (
+        Literal["remember", "understand", "apply", "analyze", "evaluate", "create"] | None
+    ) = None
+    prompt: str | None = Field(default=None, min_length=2, max_length=4000)
+    instruction: str | None = Field(default=None, max_length=1000)
+    content_payload: dict[str, Any] | None = None
+    answer_key: dict[str, Any] | None = None
+    explanation: str | None = Field(default=None, max_length=4000)
+
+
+class ReorderPayload(BaseModel):
+    entity_type: Literal["unit", "learning_path", "module", "lesson", "activity"]
+    parent_id: str
+    ordered_ids: list[str] = Field(min_length=1)
+
+
+class DuplicatePayload(BaseModel):
+    entity_type: Literal["subject", "lesson"]
+    id: str
+
+
+class EditorialNotePayload(BaseModel):
+    note: str = Field(default="", max_length=2000)
+
+
+# =============================================================================
+# Student Catalog Endpoints (Published only, NEVER exposes answer_key!)
+# =============================================================================
+
+
+@content_blp.route("/subjects", methods=["GET"])
+@require_auth
+def list_student_subjects():
+    ctx = get_current_access()
+    page, per_page = parse_pagination()
+    vis = subject_visibility_filter(ctx)
+
+    total = (
+        db.session.scalar(select(func.count(Subject.id)).where(Subject.status == "published", vis))
+        or 0
+    )
+    rows = db.session.scalars(
+        select(Subject)
+        .where(Subject.status == "published", vis)
+        .order_by(Subject.title.asc())
+        .offset((page - 1) * per_page)
+        .limit(per_page)
+    ).all()
+    return jsonify(
+        paginated_payload([serialize_subject_summary(s) for s in rows], total, page, per_page)
+    ), 200
+
+
+@content_blp.route("/subjects/<subject_id>", methods=["GET"])
+@require_auth
+def get_student_subject(subject_id: str):
+    ctx = get_current_access()
+    sid = parse_uuid(subject_id, "subject_id")
+    return jsonify(build_subject_tree(sid, ctx, author_view=False)), 200
+
+
+@content_blp.route("/learning-paths", methods=["GET"])
+@require_auth
+def list_student_learning_paths():
+    ctx = get_current_access()
+    vis = subject_visibility_filter(ctx)
+    subject_id_raw = request.args.get("subject_id")
+
+    query = (
+        select(LearningPath)
+        .join(Subject, Subject.id == LearningPath.subject_id)
+        .where(Subject.status == "published", vis)
+    )
+    if subject_id_raw:
+        query = query.where(LearningPath.subject_id == parse_uuid(subject_id_raw, "subject_id"))
+
+    paths = db.session.scalars(query.order_by(LearningPath.position.asc())).all()
+    return jsonify(
+        {
+            "items": [
+                {
+                    "id": str(p.id),
+                    "unit_id": str(p.unit_id),
+                    "subject_id": str(p.subject_id),
+                    "title": p.title,
+                    "description": p.description,
+                    "position": p.position,
+                }
+                for p in paths
+            ]
+        }
+    ), 200
+
+
+@content_blp.route("/learning-paths/<path_id>", methods=["GET"])
+@require_auth
+def get_student_learning_path(path_id: str):
+    ctx = get_current_access()
+    pid = parse_uuid(path_id, "path_id")
+    path = db.session.scalar(
+        select(LearningPath)
+        .options(selectinload(LearningPath.modules).selectinload(Module.lessons))
+        .where(LearningPath.id == pid)
+    )
+    if path is None:
+        raise AppError("NOT_FOUND", "Trilha não encontrada.", 404)
+    subj, org_id = resolve_subject_org_id(path.subject_id)
+    if not ctx.can_view_org(org_id):
+        raise AppError("FORBIDDEN", "Acesso negado a esta trilha.", 403)
+    if subj.status != "published":
+        raise AppError("NOT_FOUND", "Disciplina não publicada.", 404)
+
+    return jsonify(
+        {
+            "id": str(path.id),
+            "unit_id": str(path.unit_id),
+            "subject_id": str(path.subject_id),
+            "title": path.title,
+            "description": path.description,
+            "modules": [
+                {
+                    "id": str(m.id),
+                    "title": m.title,
+                    "description": m.description,
+                    "position": m.position,
+                    "lessons": [
+                        {
+                            "id": str(ls.id),
+                            "title": ls.title,
+                            "summary": ls.summary,
+                            "objective": ls.objective,
+                            "estimated_minutes": ls.estimated_minutes,
+                            "position": ls.position,
+                            "version_number": ls.version_number,
+                            "published_version_id": (
+                                str(ls.published_version_id) if ls.published_version_id else None
+                            ),
+                        }
+                        for ls in sorted(m.lessons, key=lambda x: x.position)
+                        if ls.status == "published"
+                    ],
+                }
+                for m in sorted(path.modules, key=lambda x: x.position)
+            ],
+        }
+    ), 200
+
+
+@content_blp.route("/lessons/<lesson_id>", methods=["GET"])
+@require_auth
+def get_student_lesson(lesson_id: str):
+    """Returns student-safe lesson (NO answer_key). Supports ?preview=true for authors."""
+    ctx = get_current_access()
+    lid = parse_uuid(lesson_id, "lesson_id")
+    preview = request.args.get("preview", "").lower() in {"1", "true", "yes"}
+
+    lesson = db.session.scalar(
+        select(Lesson).options(selectinload(Lesson.activities)).where(Lesson.id == lid)
+    )
+    if lesson is None:
+        raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
+    subject = resolve_lesson_subject(lesson)
+
+    if preview:
+        ensure_author_for_org(ctx, subject.organization_id)
+        return jsonify(
+            {
+                "id": str(lesson.id),
+                "module_id": str(lesson.module_id),
+                "lesson_version_id": None,
+                "version_number": lesson.version_number,
+                "title": lesson.title,
+                "summary": lesson.summary,
+                "objective": lesson.objective,
+                "content_html": lesson.content_html,
+                "estimated_minutes": lesson.estimated_minutes,
+                "preview": True,
+                "activities": [
+                    sanitize_activity_for_student(
+                        activity_id=str(a.id),
+                        activity_version_id=None,
+                        activity_type=a.activity_type,
+                        difficulty=a.difficulty,
+                        bloom_level=a.bloom_level,
+                        prompt=a.prompt,
+                        instruction=a.instruction,
+                        content_payload=a.content_payload,
+                        competency_id=str(a.competency_id) if a.competency_id else None,
+                        position=a.position,
+                    )
+                    for a in sorted(lesson.activities, key=lambda x: x.position)
+                ],
+            }
+        ), 200
+
+    if not ctx.can_view_org(subject.organization_id):
+        raise AppError("FORBIDDEN", "Acesso negado a esta lição.", 403)
+    if lesson.status != "published" or lesson.published_version_id is None:
+        raise AppError("NOT_FOUND", "Lição publicada não encontrada.", 404)
+
+    version = db.session.scalar(
+        select(LessonVersion)
+        .options(selectinload(LessonVersion.activity_versions))
+        .where(LessonVersion.id == lesson.published_version_id)
+    )
+    if version is None:
+        raise AppError("NOT_FOUND", "Versão publicada não encontrada.", 404)
+
+    return jsonify(serialize_student_lesson(lesson, version)), 200
+
+
+# =============================================================================
+# Content Builder Endpoints (Admins & Teachers)
+# =============================================================================
+
+
+@content_blp.route("/builder/degree-programs", methods=["GET", "POST"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_degree_programs():
+    ctx = get_current_access()
+    if request.method == "GET":
+        query = select(DegreeProgram)
+        if not ctx.is_platform_admin:
+            if ctx.allowed_org_ids:
+                query = query.where(
+                    (DegreeProgram.organization_id.is_(None))
+                    | (DegreeProgram.organization_id.in_(ctx.allowed_org_ids))
+                )
+            else:
+                query = query.where(DegreeProgram.organization_id.is_(None))
+        rows = db.session.scalars(query.order_by(DegreeProgram.title.asc())).all()
+        return jsonify(
+            {
+                "items": [
+                    {
+                        "id": str(dp.id),
+                        "organization_id": (
+                            str(dp.organization_id) if dp.organization_id else None
+                        ),
+                        "title": dp.title,
+                        "code": dp.code,
+                        "description": dp.description,
+                        "status": dp.status,
+                        "created_at": isoformat_utc(dp.created_at),
+                    }
+                    for dp in rows
+                ]
+            }
+        ), 200
+
+    payload = DegreeProgramCreate.model_validate(request.get_json(silent=True) or {})
+    org_id = (
+        parse_uuid(payload.organization_id, "organization_id") if payload.organization_id else None
+    )
+    ensure_author_for_org(ctx, org_id)
+
+    dp = DegreeProgram(
+        organization_id=org_id,
+        title=payload.title.strip(),
+        code=payload.code.strip().upper(),
+        description=payload.description.strip(),
+        status="published",
+        created_by_id=ctx.user_id,
+    )
+    db.session.add(dp)
+    db.session.flush()
+    record_audit_log(
+        "builder.degree_program_created", "degree_program", dp.id, organization_id=org_id
+    )
+    db.session.commit()
+    return jsonify(
+        {
+            "id": str(dp.id),
+            "organization_id": str(dp.organization_id) if dp.organization_id else None,
+            "title": dp.title,
+            "code": dp.code,
+            "description": dp.description,
+            "status": dp.status,
+        }
+    ), 201
+
+
+@content_blp.route("/builder/subjects", methods=["GET", "POST"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_subjects():
+    ctx = get_current_access()
+    if request.method == "GET":
+        page, per_page = parse_pagination(default_per_page=50)
+        vis = subject_visibility_filter(ctx)
+        total = db.session.scalar(select(func.count(Subject.id)).where(vis)) or 0
+        rows = db.session.scalars(
+            select(Subject)
+            .where(vis)
+            .order_by(Subject.updated_at.desc())
+            .offset((page - 1) * per_page)
+            .limit(per_page)
+        ).all()
+        return jsonify(
+            paginated_payload([serialize_subject_summary(s) for s in rows], total, page, per_page)
+        ), 200
+
+    payload = SubjectCreate.model_validate(request.get_json(silent=True) or {})
+    org_id = (
+        parse_uuid(payload.organization_id, "organization_id") if payload.organization_id else None
+    )
+    ensure_author_for_org(ctx, org_id)
+    dp_id = (
+        parse_uuid(payload.degree_program_id, "degree_program_id")
+        if payload.degree_program_id
+        else None
+    )
+
+    subject = Subject(
+        organization_id=org_id,
+        degree_program_id=dp_id,
+        title=payload.title.strip(),
+        slug=f"{slugify(payload.title, 'subject')}-{uuid.uuid4().hex[:6]}",
+        code=payload.code.strip().upper(),
+        description=payload.description.strip(),
+        icon=payload.icon,
+        accent_color=payload.accent_color,
+        license_type=payload.license_type,
+        is_reusable=payload.is_reusable,
+        status="draft",
+        created_by_id=ctx.user_id,
+    )
+    db.session.add(subject)
+    db.session.flush()
+    record_audit_log("builder.subject_created", "subject", subject.id, organization_id=org_id)
+    db.session.commit()
+    return jsonify(serialize_subject_summary(subject)), 201
+
+
+@content_blp.route("/builder/subjects/<subject_id>", methods=["GET", "PATCH", "DELETE"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_subject_detail(subject_id: str):
+    ctx = get_current_access()
+    sid = parse_uuid(subject_id, "subject_id")
+
+    if request.method == "GET":
+        return jsonify(build_subject_tree(sid, ctx, author_view=True)), 200
+
+    subject = db.session.get(Subject, sid)
+    if subject is None:
+        raise AppError("NOT_FOUND", "Disciplina não encontrada.", 404)
+    ensure_author_for_org(ctx, subject.organization_id)
+
+    if request.method == "DELETE":
+        if not ctx.can_publish_in_org(subject.organization_id):
+            raise AppError("FORBIDDEN", "Apenas administradores podem remover disciplinas.", 403)
+        record_audit_log(
+            "builder.subject_deleted",
+            "subject",
+            subject.id,
+            organization_id=subject.organization_id,
+        )
+        db.session.delete(subject)
+        db.session.commit()
+        return jsonify({"message": "Disciplina removida."}), 200
+
+    payload = SubjectUpdate.model_validate(request.get_json(silent=True) or {})
+    if payload.title is not None:
+        subject.title = payload.title.strip()
+    if payload.code is not None:
+        subject.code = payload.code.strip().upper()
+    if payload.description is not None:
+        subject.description = payload.description.strip()
+    if payload.degree_program_id is not None:
+        subject.degree_program_id = (
+            parse_uuid(payload.degree_program_id, "degree_program_id")
+            if payload.degree_program_id
+            else None
+        )
+    if payload.icon is not None:
+        subject.icon = payload.icon
+    if payload.accent_color is not None:
+        subject.accent_color = payload.accent_color
+    if payload.license_type is not None:
+        subject.license_type = payload.license_type
+    if payload.is_reusable is not None:
+        subject.is_reusable = payload.is_reusable
+
+    db.session.commit()
+    return jsonify(serialize_subject_summary(subject)), 200
+
+
+@content_blp.route("/builder/competencies", methods=["POST"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_create_competency():
+    ctx = get_current_access()
+    payload = CompetencyCreate.model_validate(request.get_json(silent=True) or {})
+    sid = parse_uuid(payload.subject_id, "subject_id")
+    subject, org_id = resolve_subject_org_id(sid)
+    ensure_author_for_org(ctx, org_id)
+
+    comp = Competency(
+        organization_id=org_id,
+        subject_id=subject.id,
+        code=payload.code.strip().upper(),
+        name=payload.name.strip(),
+        description=payload.description.strip(),
+        bloom_level=payload.bloom_level,
+    )
+    db.session.add(comp)
+    db.session.commit()
+    return jsonify(
+        {
+            "id": str(comp.id),
+            "subject_id": str(comp.subject_id),
+            "code": comp.code,
+            "name": comp.name,
+            "description": comp.description,
+            "bloom_level": comp.bloom_level,
+        }
+    ), 201
+
+
+@content_blp.route("/builder/subjects/<subject_id>/units", methods=["POST"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_create_unit(subject_id: str):
+    ctx = get_current_access()
+    sid = parse_uuid(subject_id, "subject_id")
+    subject, org_id = resolve_subject_org_id(sid)
+    ensure_author_for_org(ctx, org_id)
+
+    payload = ContainerCreate.model_validate(request.get_json(silent=True) or {})
+    next_pos = (
+        db.session.scalar(
+            select(func.coalesce(func.max(Unit.position), -1)).where(Unit.subject_id == subject.id)
+        )
+        + 1
+    )
+    unit = Unit(
+        subject_id=subject.id,
+        title=payload.title.strip(),
+        description=payload.description.strip(),
+        position=next_pos,
+        status="published",
+        created_by_id=ctx.user_id,
+    )
+    db.session.add(unit)
+    db.session.commit()
+    return jsonify(
+        {
+            "id": str(unit.id),
+            "subject_id": str(unit.subject_id),
+            "title": unit.title,
+            "description": unit.description,
+            "position": unit.position,
+            "status": unit.status,
+        }
+    ), 201
+
+
+@content_blp.route("/builder/units/<unit_id>", methods=["PATCH", "DELETE"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_manage_unit(unit_id: str):
+    ctx = get_current_access()
+    uid = parse_uuid(unit_id, "unit_id")
+    unit = db.session.get(Unit, uid)
+    if unit is None:
+        raise AppError("NOT_FOUND", "Unidade não encontrada.", 404)
+    _, org_id = resolve_subject_org_id(unit.subject_id)
+    ensure_author_for_org(ctx, org_id)
+
+    if request.method == "DELETE":
+        db.session.delete(unit)
+        db.session.commit()
+        return jsonify({"message": "Unidade removida."}), 200
+
+    payload = ContainerUpdate.model_validate(request.get_json(silent=True) or {})
+    if payload.title is not None:
+        unit.title = payload.title.strip()
+    if payload.description is not None:
+        unit.description = payload.description.strip()
+    db.session.commit()
+    return jsonify(
+        {
+            "id": str(unit.id),
+            "title": unit.title,
+            "description": unit.description,
+            "position": unit.position,
+        }
+    ), 200
+
+
+@content_blp.route("/builder/units/<unit_id>/learning-paths", methods=["POST"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_create_learning_path(unit_id: str):
+    ctx = get_current_access()
+    uid = parse_uuid(unit_id, "unit_id")
+    unit = db.session.get(Unit, uid)
+    if unit is None:
+        raise AppError("NOT_FOUND", "Unidade não encontrada.", 404)
+    _, org_id = resolve_subject_org_id(unit.subject_id)
+    ensure_author_for_org(ctx, org_id)
+
+    payload = ContainerCreate.model_validate(request.get_json(silent=True) or {})
+    next_pos = (
+        db.session.scalar(
+            select(func.coalesce(func.max(LearningPath.position), -1)).where(
+                LearningPath.unit_id == uid
+            )
+        )
+        + 1
+    )
+    lp = LearningPath(
+        unit_id=uid,
+        subject_id=unit.subject_id,
+        title=payload.title.strip(),
+        description=payload.description.strip(),
+        position=next_pos,
+        status="published",
+        created_by_id=ctx.user_id,
+    )
+    db.session.add(lp)
+    db.session.commit()
+    return jsonify(
+        {
+            "id": str(lp.id),
+            "unit_id": str(lp.unit_id),
+            "subject_id": str(lp.subject_id),
+            "title": lp.title,
+            "description": lp.description,
+            "position": lp.position,
+            "status": lp.status,
+        }
+    ), 201
+
+
+@content_blp.route("/builder/learning-paths/<path_id>", methods=["PATCH", "DELETE"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_manage_learning_path(path_id: str):
+    ctx = get_current_access()
+    pid = parse_uuid(path_id, "path_id")
+    lp = db.session.get(LearningPath, pid)
+    if lp is None:
+        raise AppError("NOT_FOUND", "Trilha não encontrada.", 404)
+    _, org_id = resolve_subject_org_id(lp.subject_id)
+    ensure_author_for_org(ctx, org_id)
+
+    if request.method == "DELETE":
+        db.session.delete(lp)
+        db.session.commit()
+        return jsonify({"message": "Trilha removida."}), 200
+
+    payload = ContainerUpdate.model_validate(request.get_json(silent=True) or {})
+    if payload.title is not None:
+        lp.title = payload.title.strip()
+    if payload.description is not None:
+        lp.description = payload.description.strip()
+    db.session.commit()
+    return jsonify({"id": str(lp.id), "title": lp.title, "description": lp.description}), 200
+
+
+@content_blp.route("/builder/learning-paths/<path_id>/modules", methods=["POST"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_create_module(path_id: str):
+    ctx = get_current_access()
+    pid = parse_uuid(path_id, "path_id")
+    lp = db.session.get(LearningPath, pid)
+    if lp is None:
+        raise AppError("NOT_FOUND", "Trilha não encontrada.", 404)
+    _, org_id = resolve_subject_org_id(lp.subject_id)
+    ensure_author_for_org(ctx, org_id)
+
+    payload = ContainerCreate.model_validate(request.get_json(silent=True) or {})
+    next_pos = (
+        db.session.scalar(
+            select(func.coalesce(func.max(Module.position), -1)).where(
+                Module.learning_path_id == pid
+            )
+        )
+        + 1
+    )
+    mod = Module(
+        learning_path_id=pid,
+        title=payload.title.strip(),
+        description=payload.description.strip(),
+        position=next_pos,
+        status="published",
+        created_by_id=ctx.user_id,
+    )
+    db.session.add(mod)
+    db.session.commit()
+    return jsonify(
+        {
+            "id": str(mod.id),
+            "learning_path_id": str(mod.learning_path_id),
+            "title": mod.title,
+            "description": mod.description,
+            "position": mod.position,
+            "status": mod.status,
+        }
+    ), 201
+
+
+@content_blp.route("/builder/modules/<module_id>", methods=["PATCH", "DELETE"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_manage_module(module_id: str):
+    ctx = get_current_access()
+    mid = parse_uuid(module_id, "module_id")
+    mod = db.session.get(Module, mid)
+    if mod is None:
+        raise AppError("NOT_FOUND", "Módulo não encontrado.", 404)
+    lp = db.session.get(LearningPath, mod.learning_path_id)
+    _, org_id = resolve_subject_org_id(lp.subject_id) if lp else (None, None)
+    ensure_author_for_org(ctx, org_id)
+
+    if request.method == "DELETE":
+        db.session.delete(mod)
+        db.session.commit()
+        return jsonify({"message": "Módulo removido."}), 200
+
+    payload = ContainerUpdate.model_validate(request.get_json(silent=True) or {})
+    if payload.title is not None:
+        mod.title = payload.title.strip()
+    if payload.description is not None:
+        mod.description = payload.description.strip()
+    db.session.commit()
+    return jsonify({"id": str(mod.id), "title": mod.title, "description": mod.description}), 200
+
+
+@content_blp.route("/builder/modules/<module_id>/lessons", methods=["POST"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_create_lesson(module_id: str):
+    ctx = get_current_access()
+    mid = parse_uuid(module_id, "module_id")
+    mod = db.session.get(Module, mid)
+    if mod is None:
+        raise AppError("NOT_FOUND", "Módulo não encontrado.", 404)
+    lp = db.session.get(LearningPath, mod.learning_path_id)
+    _, org_id = resolve_subject_org_id(lp.subject_id) if lp else (None, None)
+    ensure_author_for_org(ctx, org_id)
+
+    payload = LessonCreate.model_validate(request.get_json(silent=True) or {})
+    next_pos = (
+        db.session.scalar(
+            select(func.coalesce(func.max(Lesson.position), -1)).where(Lesson.module_id == mid)
+        )
+        + 1
+    )
+    lesson = Lesson(
+        module_id=mid,
+        title=payload.title.strip(),
+        summary=payload.summary.strip(),
+        objective=payload.objective.strip(),
+        content_html=payload.content_html,
+        estimated_minutes=payload.estimated_minutes,
+        position=next_pos,
+        status="draft",
+        created_by_id=ctx.user_id,
+    )
+    db.session.add(lesson)
+    db.session.flush()
+    record_audit_log("builder.lesson_created", "lesson", lesson.id, organization_id=org_id)
+    db.session.commit()
+    return jsonify(serialize_lesson_author(lesson, include_activities=True)), 201
+
+
+@content_blp.route("/builder/lessons/<lesson_id>", methods=["GET", "PATCH", "DELETE"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_manage_lesson(lesson_id: str):
+    ctx = get_current_access()
+    lid = parse_uuid(lesson_id, "lesson_id")
+    lesson = db.session.scalar(
+        select(Lesson).options(selectinload(Lesson.activities)).where(Lesson.id == lid)
+    )
+    if lesson is None:
+        raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
+    subj = resolve_lesson_subject(lesson)
+    ensure_author_for_org(ctx, subj.organization_id)
+
+    if request.method == "GET":
+        return jsonify(serialize_lesson_author(lesson, include_activities=True)), 200
+    if request.method == "DELETE":
+        db.session.delete(lesson)
+        db.session.commit()
+        return jsonify({"message": "Lição removida."}), 200
+
+    payload = LessonUpdate.model_validate(request.get_json(silent=True) or {})
+    if payload.title is not None:
+        lesson.title = payload.title.strip()
+    if payload.summary is not None:
+        lesson.summary = payload.summary.strip()
+    if payload.objective is not None:
+        lesson.objective = payload.objective.strip()
+    if payload.content_html is not None:
+        lesson.content_html = payload.content_html
+    if payload.estimated_minutes is not None:
+        lesson.estimated_minutes = payload.estimated_minutes
+    db.session.commit()
+    return jsonify(serialize_lesson_author(lesson, include_activities=True)), 200
+
+
+@content_blp.route("/builder/lessons/<lesson_id>/activities", methods=["POST"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_create_activity(lesson_id: str):
+    ctx = get_current_access()
+    lid = parse_uuid(lesson_id, "lesson_id")
+    lesson = db.session.get(Lesson, lid)
+    if lesson is None:
+        raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
+    subj = resolve_lesson_subject(lesson)
+    ensure_author_for_org(ctx, subj.organization_id)
+
+    payload = CreateActivityPayload.model_validate(request.get_json(silent=True) or {})
+    v_content, v_key = validate_activity_contract(
+        payload.activity_type, payload.content_payload, payload.answer_key
+    )
+    comp_id = parse_uuid(payload.competency_id, "competency_id") if payload.competency_id else None
+    next_pos = (
+        db.session.scalar(
+            select(func.coalesce(func.max(Activity.position), -1)).where(Activity.lesson_id == lid)
+        )
+        + 1
+    )
+    act = Activity(
+        lesson_id=lid,
+        competency_id=comp_id,
+        activity_type=payload.activity_type,
+        difficulty=payload.difficulty,
+        bloom_level=payload.bloom_level,
+        prompt=payload.prompt.strip(),
+        instruction=payload.instruction.strip(),
+        content_payload=v_content,
+        answer_key=v_key,
+        explanation=payload.explanation.strip(),
+        position=next_pos,
+        ai_generated=payload.ai_generated,
+        created_by_id=ctx.user_id,
+    )
+    db.session.add(act)
+    db.session.commit()
+    return jsonify(serialize_activity_author(act)), 201
+
+
+@content_blp.route("/builder/activities/<activity_id>", methods=["PATCH", "DELETE"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_manage_activity(activity_id: str):
+    ctx = get_current_access()
+    aid = parse_uuid(activity_id, "activity_id")
+    act = db.session.get(Activity, aid)
+    if act is None:
+        raise AppError("NOT_FOUND", "Atividade não encontrada.", 404)
+    lesson = db.session.get(Lesson, act.lesson_id)
+    subj = resolve_lesson_subject(lesson) if lesson else None
+    ensure_author_for_org(ctx, subj.organization_id if subj else None)
+
+    if request.method == "DELETE":
+        db.session.delete(act)
+        db.session.commit()
+        return jsonify({"message": "Atividade removida."}), 200
+
+    payload = ActivityUpdate.model_validate(request.get_json(silent=True) or {})
+    new_type = payload.activity_type or act.activity_type
+    new_content = (
+        payload.content_payload if payload.content_payload is not None else act.content_payload
+    )
+    new_key = payload.answer_key if payload.answer_key is not None else act.answer_key
+    v_content, v_key = validate_activity_contract(new_type, new_content, new_key)
+
+    act.activity_type = new_type
+    act.content_payload = v_content
+    act.answer_key = v_key
+    if payload.competency_id is not None:
+        act.competency_id = (
+            parse_uuid(payload.competency_id, "competency_id") if payload.competency_id else None
+        )
+    if payload.difficulty is not None:
+        act.difficulty = payload.difficulty
+    if payload.bloom_level is not None:
+        act.bloom_level = payload.bloom_level
+    if payload.prompt is not None:
+        act.prompt = payload.prompt.strip()
+    if payload.instruction is not None:
+        act.instruction = payload.instruction.strip()
+    if payload.explanation is not None:
+        act.explanation = payload.explanation.strip()
+
+    db.session.commit()
+    return jsonify(serialize_activity_author(act)), 200
+
+
+@content_blp.route("/builder/reorder", methods=["POST"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_reorder():
+    ctx = get_current_access()
+    payload = ReorderPayload.model_validate(request.get_json(silent=True) or {})
+    result = reorder_children(
+        entity_type=payload.entity_type,
+        parent_id=parse_uuid(payload.parent_id, "parent_id"),
+        ordered_ids=[parse_uuid(i, "ordered_ids[]") for i in payload.ordered_ids],
+        ctx=ctx,
+    )
+    return jsonify({"reordered": result}), 200
+
+
+@content_blp.route("/builder/duplicate", methods=["POST"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_duplicate():
+    ctx = get_current_access()
+    payload = DuplicatePayload.model_validate(request.get_json(silent=True) or {})
+    result = duplicate_entity(payload.entity_type, parse_uuid(payload.id, "id"), ctx)
+    return jsonify(result), 201
+
+
+@content_blp.route("/builder/subjects/<subject_id>/export", methods=["GET"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_export_subject(subject_id: str):
+    ctx = get_current_access()
+    return jsonify(export_subject_bundle(parse_uuid(subject_id, "subject_id"), ctx)), 200
+
+
+@content_blp.route("/builder/subjects/import", methods=["POST"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_import_subject():
+    ctx = get_current_access()
+    body = request.get_json(silent=True) or {}
+    org_id_raw = body.get("organization_id")
+    org_id = parse_uuid(org_id_raw, "organization_id") if org_id_raw else None
+    subject = import_subject_bundle(body, ctx, organization_id=org_id)
+    return jsonify(build_subject_tree(subject.id, ctx, author_view=True)), 201
+
+
+# =============================================================================
+# Editorial Workflow Routes: draft -> in_review -> approved -> published -> archived
+# =============================================================================
+
+
+@content_blp.route("/content/<entity_type>/<entity_id>/submit-review", methods=["POST"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def editorial_submit_review(entity_type: str, entity_id: str):
+    ctx = get_current_access()
+    eid = parse_uuid(entity_id, "entity_id")
+    if entity_type == "lesson":
+        lesson = db.session.scalar(
+            select(Lesson).options(selectinload(Lesson.activities)).where(Lesson.id == eid)
+        )
+        if lesson is None:
+            raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
+        subj = resolve_lesson_subject(lesson)
+        ensure_author_for_org(ctx, subj.organization_id)
+        if not lesson.activities:
+            raise AppError(
+                "VALIDATION_ERROR",
+                "Adicione pelo menos uma atividade antes de enviar para revisão.",
+                422,
+            )
+        lesson.status = "in_review"
+        lesson.review_note = ""
+        record_audit_log(
+            "editorial.submit_review", "lesson", lesson.id, organization_id=subj.organization_id
+        )
+        db.session.commit()
+        return jsonify(serialize_lesson_author(lesson, include_activities=False)), 200
+
+    if entity_type == "subject":
+        subj, org_id = resolve_subject_org_id(eid)
+        ensure_author_for_org(ctx, org_id)
+        subj.status = "in_review"
+        subj.review_note = ""
+        db.session.commit()
+        return jsonify(serialize_subject_summary(subj)), 200
+
+    raise AppError("INVALID_ENTITY_TYPE", "Tipo editorial não suportado.", 422)
+
+
+@content_blp.route("/content/<entity_type>/<entity_id>/approve", methods=["POST"])
+@require_roles("platform_admin", "org_admin")
+def editorial_approve(entity_type: str, entity_id: str):
+    ctx = get_current_access()
+    eid = parse_uuid(entity_id, "entity_id")
+    body = EditorialNotePayload.model_validate(request.get_json(silent=True) or {})
+
+    if entity_type == "lesson":
+        lesson = db.session.get(Lesson, eid)
+        if lesson is None:
+            raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
+        subj = resolve_lesson_subject(lesson)
+        if not ctx.can_publish_in_org(subj.organization_id):
+            raise AppError("FORBIDDEN", "Permissão insuficiente para aprovação editorial.", 403)
+        lesson.status = "approved"
+        lesson.review_note = body.note.strip()
+        lesson.reviewed_by_id = ctx.user_id
+        record_audit_log(
+            "editorial.approve", "lesson", lesson.id, organization_id=subj.organization_id
+        )
+        db.session.commit()
+        return jsonify(serialize_lesson_author(lesson, include_activities=False)), 200
+
+    if entity_type == "subject":
+        subj, org_id = resolve_subject_org_id(eid)
+        if not ctx.can_publish_in_org(org_id):
+            raise AppError("FORBIDDEN", "Permissão insuficiente para aprovação editorial.", 403)
+        subj.status = "approved"
+        subj.review_note = body.note.strip()
+        db.session.commit()
+        return jsonify(serialize_subject_summary(subj)), 200
+
+    raise AppError("INVALID_ENTITY_TYPE", "Tipo editorial não suportado.", 422)
+
+
+@content_blp.route("/content/<entity_type>/<entity_id>/reject", methods=["POST"])
+@require_roles("platform_admin", "org_admin")
+def editorial_reject(entity_type: str, entity_id: str):
+    ctx = get_current_access()
+    eid = parse_uuid(entity_id, "entity_id")
+    body = EditorialNotePayload.model_validate(request.get_json(silent=True) or {})
+
+    if entity_type == "lesson":
+        lesson = db.session.get(Lesson, eid)
+        if lesson is None:
+            raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
+        subj = resolve_lesson_subject(lesson)
+        if not ctx.can_publish_in_org(subj.organization_id):
+            raise AppError("FORBIDDEN", "Permissão insuficiente para rejeição editorial.", 403)
+        lesson.status = "draft"
+        lesson.review_note = body.note.strip() or "Ajustes solicitados na revisão."
+        lesson.reviewed_by_id = ctx.user_id
+        db.session.commit()
+        return jsonify(serialize_lesson_author(lesson, include_activities=False)), 200
+
+    if entity_type == "subject":
+        subj, org_id = resolve_subject_org_id(eid)
+        if not ctx.can_publish_in_org(org_id):
+            raise AppError("FORBIDDEN", "Permissão insuficiente para rejeição editorial.", 403)
+        subj.status = "draft"
+        subj.review_note = body.note.strip() or "Ajustes solicitados na revisão."
+        db.session.commit()
+        return jsonify(serialize_subject_summary(subj)), 200
+
+    raise AppError("INVALID_ENTITY_TYPE", "Tipo editorial não suportado.", 422)
+
+
+@content_blp.route("/content/<entity_type>/<entity_id>/publish", methods=["POST"])
+@require_roles("platform_admin", "org_admin")
+def editorial_publish(entity_type: str, entity_id: str):
+    ctx = get_current_access()
+    eid = parse_uuid(entity_id, "entity_id")
+
+    if entity_type == "lesson":
+        lesson = db.session.scalar(
+            select(Lesson).options(selectinload(Lesson.activities)).where(Lesson.id == eid)
+        )
+        if lesson is None:
+            raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
+        updated, lv = publish_lesson_snapshot(lesson, ctx)
+        return jsonify(
+            {
+                **serialize_lesson_author(updated, include_activities=False),
+                "published_version_id": str(lv.id),
+                "version_number": lv.version_number,
+            }
+        ), 200
+
+    if entity_type == "subject":
+        subj, org_id = resolve_subject_org_id(eid)
+        if not ctx.can_publish_in_org(org_id):
+            raise AppError("FORBIDDEN", "Permissão insuficiente para publicar disciplina.", 403)
+        subj.status = "published"
+        subj.published_at = subj.published_at or utcnow()
+        record_audit_log("editorial.publish", "subject", subj.id, organization_id=org_id)
+        db.session.commit()
+        return jsonify(serialize_subject_summary(subj)), 200
+
+    raise AppError("INVALID_ENTITY_TYPE", "Tipo editorial não suportado.", 422)
+
+
+@content_blp.route("/content/<entity_type>/<entity_id>/archive", methods=["POST"])
+@require_roles("platform_admin", "org_admin")
+def editorial_archive(entity_type: str, entity_id: str):
+    ctx = get_current_access()
+    eid = parse_uuid(entity_id, "entity_id")
+
+    if entity_type == "lesson":
+        lesson = db.session.get(Lesson, eid)
+        if lesson is None:
+            raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
+        subj = resolve_lesson_subject(lesson)
+        if not ctx.can_publish_in_org(subj.organization_id):
+            raise AppError("FORBIDDEN", "Permissão insuficiente para arquivar lição.", 403)
+        lesson.status = "archived"
+        db.session.commit()
+        return jsonify(serialize_lesson_author(lesson, include_activities=False)), 200
+
+    if entity_type == "subject":
+        subj, org_id = resolve_subject_org_id(eid)
+        if not ctx.can_publish_in_org(org_id):
+            raise AppError("FORBIDDEN", "Permissão insuficiente para arquivar disciplina.", 403)
+        subj.status = "archived"
+        db.session.commit()
+        return jsonify(serialize_subject_summary(subj)), 200
+
+    raise AppError("INVALID_ENTITY_TYPE", "Tipo editorial não suportado.", 422)
