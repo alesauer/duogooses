@@ -4,6 +4,13 @@ Mudanças relevantes em ordem cronológica inversa. Não registrar cada alteraç
 
 ## Unreleased
 
+### 2026-11-28 — Motores de Aprendizagem, Gamificação e Adaptação [RF-030..061]
+- Added: migration `0003_learning_engines` (`lesson_sessions`, `attempts`, `progress_records`, `xp_transactions`, `level_definitions`, `streak_records`, `achievements`, `user_achievements`, `missions`, `mission_progress`, `mastery_records`, `review_items`).
+- Added: correção autoritativa no backend para os 6 tipos de atividade (`multiple_choice`, `true_false`, `matching`, `ordering`, `flashcard`, `fill_blank`), retomada de sessões interrompidas e progresso `/api/v1/progress/me`.
+- Added: Gamification Engine desacoplado com ledger imutável de XP, proteção anti-farming (cooldown 12h), idempotência, níveis, conquistas, missões e streak sensível ao fuso horário IANA do usuário.
+- Added: Adaptive Learning Engine com domínio por competência separado do XP (`mastery_records`) e revisão espaçada (`/api/v1/reviews/due`, `/api/v1/reviews/submit`, `/api/v1/recommendations/me`).
+- Security: validados casos críticos #2 (cliente não manipula XP/nota), #3 (reenvio não duplica XP), #8 (versão preservada em tentativas) e #9 (streak por timezone).
+
 ### 2026-11-28 — Content Builder completo, fluxo editorial e versionamento imutável [RF-010..014, RF-020..029]
 - Added: migration `0002_content_builder` (`degree_programs`, `subjects`, `competencies`, `units`, `learning_paths`, `modules`, `lessons`, `lesson_versions`, `activities`, `activity_versions`).
 - Added: API `/api/v1/builder/*` para criar, editar, duplicar, reordenar transacionalmente (drag-and-drop), importar e exportar JSON toda a hierarquia acadêmica sem disciplina piloto fixa.
