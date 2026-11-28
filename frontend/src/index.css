@@ -1,0 +1,56 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@theme {
+  --font-sans: "Nunito", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --color-brand: #58cc02;
+  --color-brand-dark: #46a302;
+  --color-sky: #1cb0f6;
+  --color-sky-dark: #148bc4;
+  --color-gold: #ffc800;
+  --color-gold-dark: #d9a700;
+  --color-coral: #ff6b6b;
+  --color-coral-dark: #e04f4f;
+  --color-canvas: #f7f8f5;
+  --color-surface: #ffffff;
+  --color-ink: #1e293b;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    min-height: 100dvh;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--color-sky);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* Tactile 3D pill button press style inspired by engaging learning apps */
+.btn-tactile {
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.btn-tactile:active:not(:disabled) {
+  transform: translateY(2px);
+}

@@ -1,30 +1,79 @@
-# Plataforma de Aprendizagem Gamificada
+# DuoGooses — Plataforma de Aprendizagem Gamificada
 
-Repositório de uma plataforma SaaS de aprendizagem para o ensino superior, com experiência mobile-first inspirada em mecânicas de aprendizagem gamificada.
+Plataforma SaaS mobile-first de aprendizagem gamificada para disciplinas de graduação, com arquitetura genérica (sem acoplamento a disciplina piloto), Content Builder visual completo, PWA instalável com suporte offline seguro e preparação para futuro empacotamento Capacitor.
 
-## Estado do projeto
+> **Aviso:** `DuoGooses` é o nome provisório de trabalho (`Nome comercial` e domínio final permanecem configuráveis via `VITE_APP_NAME` / `.env`).
 
-Este repositório começa pela documentação de produto e engenharia. As decisões tecnológicas estão propostas, mas versões exatas de dependências, comandos e detalhes de implantação devem ser confirmados na implementação.
+## Arquitetura do Monorepo
 
-## Comece por aqui
+```text
+├── backend/                # Monólito modular Python 3.12 + Flask 3.1 + SQLAlchemy 2 + Alembic
+│   ├── app/                # App factory, core, módulos de domínio, CLI e Celery worker
+│   ├── migrations/         # Migrations Alembic (PostgreSQL 16)
+│   └── tests/              # Suite Pytest (unitários, integração PostgreSQL, segurança/tenant)
+├── frontend/               # SPA/PWA React 19 + TypeScript strict + Vite 6 + Tailwind CSS 4
+│   ├── public/icons/       # Ícones PWA originais
+│   └── src/                # Design system, learning-ui, features, adaptadores offline/Capacitor
+├── infra/                  # Configurações Nginx e suporte operacional
+├── docs/                   # Documentação canônica de produto, arquitetura, ADRs e operação
+├── docker-compose.yml      # Stack completa local (PostgreSQL/Redis em rede interna)
+├── docker-compose.dev.yml  # Override local para expor DB/Redis apenas em 127.0.0.1
+└── docker-compose.dokploy.yml # Stack pronta para produção no Dokploy/Traefik
+```
 
-1. Leia [`AGENTS.md`](AGENTS.md): instruções permanentes para o Codex.
-2. Leia [`PROJECT_MEMORY.md`](PROJECT_MEMORY.md): memória canônica e decisões atuais.
-3. Consulte [`docs/00-INDEX.md`](docs/00-INDEX.md): mapa de toda a documentação.
-4. Consulte [`docs/12-ROADMAP-BACKLOG.md`](docs/12-ROADMAP-BACKLOG.md): sequência de trabalho.
-5. Antes de implementar, leia o documento específico da tarefa e atualize o estado do projeto.
+## Execução rápida com Docker Compose
 
-## Princípios
+```bash
+cp .env.example .env
+docker compose up -d --build
+docker compose exec backend alembic upgrade head
+```
 
-- Mobile first, PWA desde o MVP e preparada para Capacitor.
-- React + Vite + TypeScript no frontend.
-- Python + Flask no backend.
-- PostgreSQL como banco principal.
-- Docker Compose e deploy pelo Dokploy.
-- Monólito modular inicialmente; não introduzir microsserviços sem justificativa.
-- Aprendizagem e domínio acadêmico separados de XP e recompensas.
-- Documentação versionada junto ao código e sincronizada entre máquinas via Git.
+- Aplicação web / PWA: `http://localhost:3080`
+- API OpenAPI / Swagger UI: `http://localhost:3080/api/v1/docs` (ou `http://localhost:5080/api/v1/docs`)
+- Healthcheck API: `http://localhost:3080/api/v1/health`
 
-## Aviso
+### Carregar dados demonstrativos (opcional)
 
-O nome comercial, domínio, disciplina piloto, identidade final da marca, versões exatas de dependências e política comercial ainda não foram definidos. Não invente essas decisões.
+A instalação inicia **vazia** de disciplinas acadêmicas por padrão. Para demonstração e testes locais, execute:
+
+```bash
+docker compose exec backend python -m app.cli seed-demo
+```
+
+## Desenvolvimento local
+
+### Banco e Redis (isolados em localhost)
+```bash
+docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres redis
+```
+
+### Backend
+```bash
+cd backend
+python -m venv .venv
+# Windows: .venv\Scripts\activate | Linux/macOS: source .venv/bin/activate
+pip install -e ".[dev]"
+alembic upgrade head
+ruff check .
+pytest -v
+```
+
+### Frontend
+```bash
+cd frontend
+npm ci
+npm run typecheck
+npm run lint
+npm test
+npm run build
+npm run dev
+```
+
+## Documentação obrigatória
+
+1. [`AGENTS.md`](AGENTS.md) — regras e autonomia do projeto.
+2. [`PROJECT_MEMORY.md`](PROJECT_MEMORY.md) — memória canônica e decisões.
+3. [`docs/00-INDEX.md`](docs/00-INDEX.md) — índice completo da documentação.
+4. [`docs/15-DECISIONS-ADRS.md`](docs/15-DECISIONS-ADRS.md) — ADRs arquiteturais.
+5. [`docs/16-SESSION-HANDOFF.md`](docs/16-SESSION-HANDOFF.md) — passagem de contexto entre sessões.

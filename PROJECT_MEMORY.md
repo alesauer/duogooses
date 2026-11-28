@@ -137,9 +137,12 @@ Fora do primeiro MVP: marketplace público, ligas avançadas, aplicativo publica
 
 ## 9. Estado de implementação
 
-- Estado inicial: documentação de produto/arquitetura em preparação.
-- Não presumir que qualquer código, infraestrutura ou teste foi implementado.
-- Atualizar esta seção a cada marco real, indicando commit/PR quando houver.
+- **Fase 0 & 1 (Fundação técnica e ADRs) — CONFIRMADO**:
+  - ADRs ADR-001 e ADR-007 a ADR-014 registrados em `docs/15-DECISIONS-ADRS.md`.
+  - Monorepo criado com `backend/` (Flask 3.1, Flask-Smorest/OpenAPI, SQLAlchemy 2, Alembic, PostgreSQL 16, Redis/Celery, Gunicorn, Ruff, Pytest), `frontend/` (React 19, Vite 6, TypeScript strict, Tailwind CSS 4, Radix UI, Motion, dnd-kit, TipTap, KaTeX, Recharts, vite-plugin-pwa, idb, Vitest, ESLint) e `infra/` (Nginx).
+  - `docker-compose.yml`, `docker-compose.dev.yml`, `docker-compose.dokploy.yml`, `.env.example` e CI `.github/workflows/ci.yml` configurados.
+  - Endpoints `/api/v1/health`, `/api/v1/ready` e `/api/v1/openapi.json` validados contra PostgreSQL 16 real.
+- **Próximo**: Fase 2 — Identidade, RBAC, Multi-tenancy e Content Builder completo.
 
 ## 10. Como retomar em outra máquina
 

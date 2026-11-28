@@ -3,16 +3,16 @@
 Mudanças relevantes em ordem cronológica inversa. Não registrar cada alteração trivial; registrar decisões, marcos, contratos e mudanças de comportamento.
 
 ## Unreleased
+
+### 2026-11-28 — Fundação do monorepo, ADRs, Docker Compose, CI e PWA shell
+- Added: estrutura monorepo (`backend/`, `frontend/`, `infra/`, `.github/workflows/ci.yml`).
+- Added: Flask 3.1 app factory com OpenAPI (`/api/v1/openapi.json`), `/api/v1/health`, `/api/v1/ready`, logging JSON, Alembic, Celery e Dockerfile multi-stage.
+- Added: React 19 + Vite 6 + TypeScript strict + Tailwind CSS 4 + `vite-plugin-pwa` + Nginx reverse proxy e ícones PWA originais.
+- Added: `docker-compose.yml`, `docker-compose.dev.yml`, `docker-compose.dokploy.yml` e `.env.example`.
+- Docs: registrados ADRs 007–014 em `docs/15-DECISIONS-ADRS.md` e atualizado guia de deploy em `docs/18-DEPLOYMENT-OPERATIONS.md`.
+
+### Inicial
 - Criada estrutura inicial de documentação de produto e engenharia.
 - Stack proposta: React/Vite/TypeScript, Flask, PostgreSQL, Docker Compose e Dokploy.
 - Requisito mobile-first, PWA e preparação futura para Capacitor.
 - Memória portátil definida em `PROJECT_MEMORY.md`.
-
-## Template
-### YYYY-MM-DD — Título
-- Added:
-- Changed:
-- Fixed:
-- Security:
-- Docs:
-- Migration/compatibility:

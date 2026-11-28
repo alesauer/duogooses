@@ -1,0 +1,17 @@
+# Local development helper: exposes PostgreSQL and Redis ONLY on 127.0.0.1
+# for running Alembic, Pytest and Vite directly from the host workstation.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d postgres redis
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:5439:5432"
+    networks:
+      - internal
+      - web
+
+  redis:
+    ports:
+      - "127.0.0.1:6389:6379"
+    networks:
+      - internal
+      - web
