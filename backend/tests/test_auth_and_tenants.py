@@ -1,112 +1,111 @@
 from __future__ import annotations
 
 
-def test_register_login_and_profile_preferences(client):
-    reg = client.post(
-        "/api/v1/auth/register",
-        json={
-            "email": "ana@uni.edu.br",
-            "password": "Password123!",
-            "full_name": "Ana Estudante",
-            "timezone": "America/Sao_Paulo",
-        },
-        headers={"X-Client-Platform": "api-test"},
-    )
-    assert reg.status_code == 201
-    body = reg.get_json()
-    assert body["user"]["roles"] == ["student"]
-    headers = {"Authorization": f"Bearer {body['access_token']}"}
+def test_register_login_profile_and_preferences(client, auth_helpers):
+    reg = auth_helpers.register("maria@uni.edu.br", full_name="Maria Silva")
+    assert reg["user"]["roles"] == ["student"]
+    headers = auth_helpers.auth_headers(reg["access_token"])
 
     me = client.get("/api/v1/users/me", headers=headers)
     assert me.status_code == 200
-    assert me.get_json()["email"] == "ana@uni.edu.br"
+    assert me.get_json()["email"] == "maria@uni.edu.br"
 
-    patch = client.patch(
+    patched = client.patch(
         "/api/v1/users/me",
-        json={"full_name": "Ana Silva", "daily_goal_xp": 80, "timezone": "UTC"},
         headers=headers,
+        json={"full_name": "Maria Clara Silva", "daily_goal_xp": 80, "timezone": "America/Recife"},
     )
-    assert patch.status_code == 200
-    assert patch.get_json()["daily_goal_xp"] == 80
-    assert patch.get_json()["timezone"] == "UTC"
+    assert patched.status_code == 200
+    assert patched.get_json()["daily_goal_xp"] == 80
+    assert patched.get_json()["timezone"] == "America/Recife"
 
-    pref_patch = client.patch(
+    prefs = client.patch(
         "/api/v1/users/me/preferences",
-        json={"reduced_motion": True, "sound_effects": False},
         headers=headers,
+        json={"reduced_motion": True, "sound_effects": False},
     )
-    assert pref_patch.status_code == 200
-    assert pref_patch.get_json()["preferences"]["reduced_motion"] is True
+    assert prefs.status_code == 200
+    assert prefs.get_json()["preferences"]["reduced_motion"] is True
+    assert prefs.get_json()["preferences"]["sound_effects"] is False
 
 
-def test_refresh_rotation_and_reuse_detection_revokes_family(client, create_user):
-    """Critical Test #7: Revoked/reused refresh token cannot be reused and revokes family."""
-    create_user("rot@uni.edu.br")
-    login_res = client.post(
-        "/api/v1/auth/login",
-        json={"email": "rot@uni.edu.br", "password": "StrongPass123!"},
-        headers={"X-Client-Platform": "api-test"},
-    )
-    assert login_res.status_code == 200
-    refresh_1 = login_res.get_json()["refresh_token"]
+def test_refresh_token_rotation_and_reuse_detection(client, auth_helpers):
+    """Critical Case #7: revoked/rotated refresh token cannot be reused and revokes family."""
+    reg = auth_helpers.register("joao@uni.edu.br")
+    first_refresh = reg["refresh_token"]
 
-    # Rotate once: succeeds
-    rot1 = client.post(
+    # First rotation succeeds
+    r1 = client.post(
         "/api/v1/auth/refresh",
-        json={"refresh_token": refresh_1},
+        json={"refresh_token": first_refresh},
         headers={"X-Client-Platform": "api-test"},
     )
-    assert rot1.status_code == 200
-    refresh_2 = rot1.get_json()["refresh_token"]
-    assert refresh_2 != refresh_1
+    assert r1.status_code == 200
+    second_refresh = r1.get_json()["refresh_token"]
+    assert second_refresh != first_refresh
 
-    # Reuse old refresh_1 -> MUST fail with TOKEN_REUSE_DETECTED and revoke refresh_2 too!
-    reuse = client.post(
+    # Reusing already-rotated first_refresh triggers TOKEN_REUSE_DETECTED and revokes entire family
+    r_reuse = client.post(
         "/api/v1/auth/refresh",
-        json={"refresh_token": refresh_1},
+        json={"refresh_token": first_refresh},
         headers={"X-Client-Platform": "api-test"},
     )
-    assert reuse.status_code == 401
-    assert reuse.get_json()["code"] == "TOKEN_REUSE_DETECTED"
+    assert r_reuse.status_code == 401
+    assert r_reuse.get_json()["code"] == "TOKEN_REUSE_DETECTED"
 
-    # Now refresh_2 from the compromised family must also fail!
-    after_compromise = client.post(
+    # Now even second_refresh (same family) must be revoked!
+    r_after = client.post(
         "/api/v1/auth/refresh",
-        json={"refresh_token": refresh_2},
+        json={"refresh_token": second_refresh},
         headers={"X-Client-Platform": "api-test"},
     )
-    assert after_compromise.status_code == 401
+    assert r_after.status_code == 401
 
 
-def test_logout_revokes_refresh_token(client, create_user):
-    create_user("logout@uni.edu.br")
-    login_res = client.post(
-        "/api/v1/auth/login",
-        json={"email": "logout@uni.edu.br", "password": "StrongPass123!"},
-        headers={"X-Client-Platform": "api-test"},
+def test_cookie_refresh_enforces_csrf(client):
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "csrf@uni.edu.br",
+            "password": "SenhaForte123!",
+            "full_name": "Cookie User",
+        },
     )
-    refresh_tok = login_res.get_json()["refresh_token"]
-    access_tok = login_res.get_json()["access_token"]
+    assert reg.status_code == 201
+    csrf_token = reg.get_json()["csrf_token"]
+
+    # Without X-CSRF-Token header -> 403
+    no_csrf = client.post("/api/v1/auth/refresh", json={})
+    assert no_csrf.status_code == 403
+    assert no_csrf.get_json()["code"] == "CSRF_FAILED"
+
+    # With matching X-CSRF-Token header -> 200
+    with_csrf = client.post(
+        "/api/v1/auth/refresh",
+        json={},
+        headers={"X-CSRF-Token": csrf_token},
+    )
+    assert with_csrf.status_code == 200
+
+
+def test_logout_revokes_refresh_token(client, auth_helpers):
+    reg = auth_helpers.register("logout@uni.edu.br")
+    refresh_token = reg["refresh_token"]
 
     out = client.post(
         "/api/v1/auth/logout",
-        json={"refresh_token": refresh_tok},
-        headers={"Authorization": f"Bearer {access_tok}"},
+        json={"refresh_token": refresh_token},
+        headers=auth_helpers.auth_headers(reg["access_token"]),
     )
     assert out.status_code == 200
 
-    retry = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_tok})
-    assert retry.status_code == 401
+    again = client.post("/api/v1/auth/refresh", json={"refresh_token": refresh_token})
+    assert again.status_code == 401
 
 
-def test_password_reset_flow_and_session_invalidation(client, create_user):
-    create_user("reset@uni.edu.br")
-    login_res = client.post(
-        "/api/v1/auth/login",
-        json={"email": "reset@uni.edu.br", "password": "StrongPass123!"},
-        headers={"X-Client-Platform": "api-test"},
-    )
-    old_refresh = login_res.get_json()["refresh_token"]
+def test_password_reset_flow_and_session_revocation(client, auth_helpers):
+    reg = auth_helpers.register("reset@uni.edu.br", password="OldPassword123!")
+    old_refresh = reg["refresh_token"]
 
     forgot = client.post("/api/v1/auth/password/forgot", json={"email": "reset@uni.edu.br"})
     assert forgot.status_code == 202
@@ -114,128 +113,124 @@ def test_password_reset_flow_and_session_invalidation(client, create_user):
 
     reset = client.post(
         "/api/v1/auth/password/reset",
-        json={"token": debug_token, "new_password": "BrandNewPassword99!"},
+        json={"token": debug_token, "new_password": "NewPassword456!"},
     )
     assert reset.status_code == 200
 
-    # Old refresh token must be revoked after password reset
-    old_try = client.post("/api/v1/auth/refresh", json={"refresh_token": old_refresh})
-    assert old_try.status_code == 401
-
+    # Old refresh token revoked
+    assert (
+        client.post("/api/v1/auth/refresh", json={"refresh_token": old_refresh}).status_code == 401
+    )
     # Old password fails, new password succeeds
-    bad_login = client.post(
+    bad = client.post(
         "/api/v1/auth/login",
-        json={"email": "reset@uni.edu.br", "password": "StrongPass123!"},
+        json={"email": "reset@uni.edu.br", "password": "OldPassword123!"},
     )
-    assert bad_login.status_code == 401
-
-    good_login = client.post(
-        "/api/v1/auth/login",
-        json={"email": "reset@uni.edu.br", "password": "BrandNewPassword99!"},
-    )
-    assert good_login.status_code == 200
+    assert bad.status_code == 401
+    good = auth_helpers.login("reset@uni.edu.br", "NewPassword456!")
+    assert good["access_token"]
 
 
-def test_cross_tenant_isolation_and_rbac(client, create_user, auth_headers):
-    """Critical Test #1: User in Organization A cannot read or mutate Organization B."""
-    create_user("admin_a@orga.edu", roles=("org_admin",))
-    create_user("admin_b@orgb.edu", roles=("org_admin",))
-    create_user("student_a@orga.edu", roles=("student",))
+def test_multi_tenant_isolation_between_organizations(client, auth_helpers):
+    """Critical Case #1: User in Org A cannot read/edit/enroll in Org B."""
+    admin_a = auth_helpers.register("admin.a@orga.edu.br", full_name="Admin Org A")
+    admin_b = auth_helpers.register("admin.b@orgb.edu.br", full_name="Admin Org B")
+    student_b = auth_helpers.register("aluno.b@orgb.edu.br", full_name="Aluno B")
 
-    headers_a, _ = auth_headers("admin_a@orga.edu")
-    headers_b, _ = auth_headers("admin_b@orgb.edu")
-    headers_student, _ = auth_headers("student_a@orga.edu")
+    auth_helpers.set_global_roles(admin_a["user"]["id"], ["org_admin"])
+    auth_helpers.set_global_roles(admin_b["user"]["id"], ["org_admin"])
 
-    # Student cannot access platform admin endpoint or create organization
-    assert client.get("/api/v1/admin/users", headers=headers_student).status_code == 403
+    headers_a = auth_helpers.auth_headers(admin_a["access_token"])
+    headers_b = auth_helpers.auth_headers(admin_b["access_token"])
+    headers_student_b = auth_helpers.auth_headers(student_b["access_token"])
+
+    # Student cannot create org or view admin users
     assert (
         client.post(
-            "/api/v1/organizations", json={"name": "Rogue Org"}, headers=headers_student
+            "/api/v1/organizations", headers=headers_student_b, json={"name": "Nope"}
         ).status_code
         == 403
     )
+    assert client.get("/api/v1/admin/users", headers=headers_student_b).status_code == 403
 
-    # Admin A creates Org A; Admin B creates Org B
     org_a = client.post(
-        "/api/v1/organizations", json={"name": "Universidade A"}, headers=headers_a
-    )
-    assert org_a.status_code == 201
-    org_a_id = org_a.get_json()["id"]
-
+        "/api/v1/organizations", headers=headers_a, json={"name": "Universidade A"}
+    ).get_json()
     org_b = client.post(
-        "/api/v1/organizations", json={"name": "Universidade B"}, headers=headers_b
-    )
-    assert org_b.status_code == 201
-    org_b_id = org_b.get_json()["id"]
+        "/api/v1/organizations", headers=headers_b, json={"name": "Universidade B"}
+    ).get_json()
 
-    # Admin A creates class in Org A and enrolls student_a
-    cls_a = client.post(
-        f"/api/v1/organizations/{org_a_id}/classes",
-        json={"name": "Turma 1", "code": "T1-2026"},
-        headers=headers_a,
+    # Org B creates a class and enrolls student_b
+    cls_b = client.post(
+        f"/api/v1/organizations/{org_b['id']}/classes",
+        headers=headers_b,
+        json={"name": "Turma 2026.1", "code": "T2026-1", "term": "2026.1"},
     )
-    assert cls_a.status_code == 201
-    cls_a_id = cls_a.get_json()["id"]
+    assert cls_b.status_code == 201
+    class_b_id = cls_b.get_json()["id"]
 
-    enr = client.post(
-        f"/api/v1/organizations/{org_a_id}/classes/{cls_a_id}/enrollments",
-        json={"email": "student_a@orga.edu"},
-        headers=headers_a,
+    enroll = client.post(
+        f"/api/v1/organizations/{org_b['id']}/classes/{class_b_id}/enrollments",
+        headers=headers_b,
+        json={"email": "aluno.b@orgb.edu.br"},
     )
-    assert enr.status_code == 201
+    assert enroll.status_code == 201
 
-    # Admin B MUST NOT read, update, list members, list classes, enroll, or read audit logs of Org A
-    assert client.get(f"/api/v1/organizations/{org_a_id}", headers=headers_b).status_code == 403
+    # Org A admin MUST NOT read, update, list members/classes/enrollments/audit logs of Org B!
+    assert client.get(f"/api/v1/organizations/{org_b['id']}", headers=headers_a).status_code == 403
     assert (
         client.patch(
-            f"/api/v1/organizations/{org_a_id}",
+            f"/api/v1/organizations/{org_b['id']}",
+            headers=headers_a,
             json={"name": "Hacked"},
-            headers=headers_b,
         ).status_code
         == 403
     )
     assert (
-        client.get(f"/api/v1/organizations/{org_a_id}/members", headers=headers_b).status_code
+        client.get(f"/api/v1/organizations/{org_b['id']}/members", headers=headers_a).status_code
         == 403
     )
     assert (
-        client.get(f"/api/v1/organizations/{org_a_id}/classes", headers=headers_b).status_code
+        client.get(f"/api/v1/organizations/{org_b['id']}/classes", headers=headers_a).status_code
         == 403
     )
     assert (
         client.get(
-            f"/api/v1/organizations/{org_a_id}/classes/{cls_a_id}/enrollments",
-            headers=headers_b,
+            f"/api/v1/organizations/{org_b['id']}/classes/{class_b_id}/enrollments",
+            headers=headers_a,
         ).status_code
         == 403
     )
     assert (
-        client.get(f"/api/v1/audit-logs?organization_id={org_a_id}", headers=headers_b).status_code
+        client.get(
+            f"/api/v1/audit-logs?organization_id={org_b['id']}",
+            headers=headers_a,
+        ).status_code
         == 403
     )
 
-    # Org list for Admin B contains ONLY Org B
-    orgs_for_b = client.get("/api/v1/organizations", headers=headers_b).get_json()["items"]
-    assert [o["id"] for o in orgs_for_b] == [org_b_id]
+    # Listing organizations for admin_a returns ONLY Org A
+    listed_a = client.get("/api/v1/organizations", headers=headers_a).get_json()
+    assert [o["id"] for o in listed_a["items"]] == [org_a["id"]]
 
 
-def test_lgpd_export_and_account_anonymization(client, create_user, auth_headers):
-    create_user("lgpd@uni.edu.br", full_name="Maria LGPD")
-    headers, _ = auth_headers("lgpd@uni.edu.br")
+def test_lgpd_export_and_account_anonymization(client, auth_helpers):
+    reg = auth_helpers.register("lgpd@uni.edu.br", full_name="Titular LGPD")
+    headers = auth_helpers.auth_headers(reg["access_token"])
 
     exp = client.get("/api/v1/users/me/export", headers=headers)
     assert exp.status_code == 200
     assert exp.get_json()["profile"]["email"] == "lgpd@uni.edu.br"
 
-    dele = client.delete("/api/v1/users/me", headers=headers)
-    assert dele.status_code == 200
+    deleted = client.delete("/api/v1/users/me", headers=headers)
+    assert deleted.status_code == 200
 
-    # Cannot login or use token anymore after anonymization
+    # Subsequent API access and login fail
     assert client.get("/api/v1/users/me", headers=headers).status_code == 401
     assert (
         client.post(
             "/api/v1/auth/login",
-            json={"email": "lgpd@uni.edu.br", "password": "StrongPass123!"},
+            json={"email": "lgpd@uni.edu.br", "password": "SenhaForte123!"},
         ).status_code
         == 401
     )

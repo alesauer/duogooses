@@ -29,11 +29,17 @@ def upgrade() -> None:
         sa.Column("avatar_url", sa.String(512), nullable=True),
         sa.Column("timezone", sa.String(64), nullable=False, server_default="America/Sao_Paulo"),
         sa.Column("daily_goal_xp", sa.Integer(), nullable=False, server_default="50"),
-        sa.Column("preferences", postgresql.JSONB(), nullable=False, server_default=sa.text("'{}'::jsonb")),
+        sa.Column(
+            "preferences", postgresql.JSONB(), nullable=False, server_default=sa.text("'{}'::jsonb")
+        ),
         sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.text("true")),
         sa.Column("deleted_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
-        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
     )
     op.create_index("ix_users_email", "users", ["email"], unique=True)
 
@@ -61,7 +67,9 @@ def upgrade() -> None:
             sa.ForeignKey("roles.id", ondelete="CASCADE"),
             nullable=False,
         ),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
         sa.UniqueConstraint("user_id", "role_id", name="uq_user_roles_user_role"),
     )
     op.create_index("ix_user_roles_user_id", "user_roles", ["user_id"])
@@ -83,7 +91,9 @@ def upgrade() -> None:
         sa.Column("replaced_by_id", postgresql.UUID(as_uuid=True), nullable=True),
         sa.Column("user_agent", sa.String(300), nullable=True),
         sa.Column("ip_address", sa.String(64), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
     )
     op.create_index("ix_refresh_tokens_user_id", "refresh_tokens", ["user_id"])
     op.create_index("ix_refresh_tokens_family_id", "refresh_tokens", ["family_id"])
@@ -102,10 +112,14 @@ def upgrade() -> None:
         sa.Column("token_hash", sa.String(128), nullable=False, unique=True),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("used_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
     )
     op.create_index("ix_password_reset_tokens_user_id", "password_reset_tokens", ["user_id"])
-    op.create_index("ix_password_reset_tokens_token_hash", "password_reset_tokens", ["token_hash"], unique=True)
+    op.create_index(
+        "ix_password_reset_tokens_token_hash", "password_reset_tokens", ["token_hash"], unique=True
+    )
 
     op.create_table(
         "organizations",
@@ -115,8 +129,12 @@ def upgrade() -> None:
         sa.Column("description", sa.Text(), nullable=False, server_default=""),
         sa.Column("timezone", sa.String(64), nullable=False, server_default="America/Sao_Paulo"),
         sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.text("true")),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
-        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
     )
     op.create_index("ix_organizations_slug", "organizations", ["slug"], unique=True)
 
@@ -137,7 +155,9 @@ def upgrade() -> None:
         ),
         sa.Column("role", sa.String(40), nullable=False, server_default="student"),
         sa.Column("status", sa.String(30), nullable=False, server_default="active"),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
         sa.UniqueConstraint("organization_id", "user_id", name="uq_org_membership_org_user"),
     )
     op.create_index("ix_org_memberships_org_id", "organization_memberships", ["organization_id"])
@@ -162,8 +182,12 @@ def upgrade() -> None:
             nullable=True,
         ),
         sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.text("true")),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
-        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
         sa.UniqueConstraint("organization_id", "code", name="uq_classes_org_code"),
     )
     op.create_index("ix_classes_org_id", "classes", ["organization_id"])
@@ -191,7 +215,9 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("status", sa.String(30), nullable=False, server_default="active"),
-        sa.Column("enrolled_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column(
+            "enrolled_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
         sa.UniqueConstraint("class_id", "user_id", name="uq_enrollments_class_user"),
     )
     op.create_index("ix_enrollments_class_id", "enrollments", ["class_id"])
@@ -211,10 +237,17 @@ def upgrade() -> None:
         sa.Column("action", sa.String(120), nullable=False),
         sa.Column("resource_type", sa.String(80), nullable=False),
         sa.Column("resource_id", sa.String(80), nullable=True),
-        sa.Column("metadata_json", postgresql.JSONB(), nullable=False, server_default=sa.text("'{}'::jsonb")),
+        sa.Column(
+            "metadata_json",
+            postgresql.JSONB(),
+            nullable=False,
+            server_default=sa.text("'{}'::jsonb"),
+        ),
         sa.Column("ip_address", sa.String(64), nullable=True),
         sa.Column("request_id", sa.String(64), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()
+        ),
     )
     op.create_index("ix_audit_logs_actor_user_id", "audit_logs", ["actor_user_id"])
     op.create_index("ix_audit_logs_organization_id", "audit_logs", ["organization_id"])

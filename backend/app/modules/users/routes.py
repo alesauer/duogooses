@@ -161,9 +161,7 @@ def delete_my_account():
 @require_roles("platform_admin")
 def admin_list_users():
     page, per_page = parse_pagination()
-    total = db.session.scalar(
-        select(func.count(User.id)).where(User.deleted_at.is_(None))
-    ) or 0
+    total = db.session.scalar(select(func.count(User.id)).where(User.deleted_at.is_(None))) or 0
     rows = db.session.scalars(
         select(User)
         .where(User.deleted_at.is_(None))
@@ -191,9 +189,7 @@ def admin_update_user_roles(user_id: str):
         raise AppError("USER_NOT_FOUND", "Usuário não encontrado.", 404)
 
     roles_map = ensure_system_roles()
-    existing_links = db.session.scalars(
-        select(UserRole).where(UserRole.user_id == target.id)
-    ).all()
+    existing_links = db.session.scalars(select(UserRole).where(UserRole.user_id == target.id)).all()
     for link in existing_links:
         db.session.delete(link)
     db.session.flush()
