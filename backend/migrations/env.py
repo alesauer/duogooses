@@ -6,7 +6,9 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+import app.models  # noqa: F401
 from app.extensions import Base
+from app.modules.auth import models as _auth_models  # noqa: F401
 
 config = context.config
 if config.config_file_name is not None:
@@ -18,7 +20,7 @@ target_metadata = Base.metadata
 def get_url() -> str:
     return os.getenv(
         "DATABASE_URL",
-        "postgresql+psycopg://duogooses:duogooses@localhost:5439/duogooses",
+        "postgresql+psycopg://duogooses:duogooses_dev_password@127.0.0.1:5439/duogooses",
     )
 
 

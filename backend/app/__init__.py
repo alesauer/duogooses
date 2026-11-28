@@ -12,7 +12,10 @@ from app.core.errors import (
     register_request_hooks,
 )
 from app.extensions import api, cors, db, jwt, limiter
+from app.modules.auth.routes import auth_blp
 from app.modules.health.routes import health_blp
+from app.modules.organizations.routes import organizations_blp
+from app.modules.users.routes import users_blp
 
 
 def create_app(config_override: dict[str, Any] | None = None) -> Flask:
@@ -47,6 +50,9 @@ def create_app(config_override: dict[str, Any] | None = None) -> Flask:
     register_error_handlers(app)
 
     api.register_blueprint(health_blp)
+    api.register_blueprint(auth_blp)
+    api.register_blueprint(users_blp)
+    api.register_blueprint(organizations_blp)
 
     return app
 
