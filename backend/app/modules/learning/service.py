@@ -12,7 +12,11 @@ from app.core.time import isoformat_utc, utcnow
 from app.extensions import db
 from app.modules.adaptive.service import record_learning_evidence
 from app.modules.content.models import ActivityVersion, Lesson, LessonVersion
-from app.modules.content.service import resolve_lesson_subject, serialize_student_lesson
+from app.modules.content.service import (
+    assert_lesson_unlocked,
+    resolve_lesson_subject,
+    serialize_student_lesson,
+)
 from app.modules.gamification.service import (
     DIFFICULTY_BASE_XP,
     LESSON_ACCURACY_BONUS_XP,
@@ -39,6 +43,7 @@ def start_or_resume_session(
     subject = resolve_lesson_subject(lesson)
     if not ctx.can_view_org(subject.organization_id):
         raise AppError("FORBIDDEN", "Acesso negado a esta lição.", 403)
+    assert_lesson_unlocked(lesson, ctx)
 
     version = db.session.scalar(
         select(LessonVersion)
@@ -184,7 +189,11 @@ def submit_activity_attempt(
 
     xp_awarded = 0
     if grade.is_correct:
-        base_xp = DIFFICULTY_BASE_XP.get(av.difficulty, 15)
+        base_xp = (
+            av.xp_reward
+            if av.xp_reward is not None
+            else DIFFICULTY_BASE_XP.get(av.difficulty, 15)
+        )
         xp_awarded = award_xp_idempotent(
             user_id=ctx.user_id,
             amount=base_xp,
@@ -307,10 +316,15 @@ def complete_lesson_session(
             progress.completed_at = progress.completed_at or now
         db.session.flush()
 
+        lesson_row = db.session.get(Lesson, session.lesson_id)
         # Idempotent lesson completion bonus (anti-farming cooldown protects against spam replays)
         bonus_xp += award_xp_idempotent(
             user_id=ctx.user_id,
-            amount=LESSON_COMPLETE_XP,
+            amount=(
+                lesson_row.xp_reward
+                if lesson_row is not None and lesson_row.xp_reward is not None
+                else LESSON_COMPLETE_XP
+            ),
             source_type="lesson_complete",
             source_id=str(session.lesson_id),
             idempotency_key=f"lesson_complete:{session.id}",

@@ -1,14 +1,21 @@
 import { useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
-import type { ActivityType, BloomLevel, Competency, DifficultyLevel } from '@/api/types';
+import type {
+  ActivityType,
+  AuthorActivity,
+  BloomLevel,
+  Competency,
+  DifficultyLevel,
+} from '@/api/types';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { Input, Textarea } from '@/components/ui/Input';
 
 interface ActivityFormModalProps {
   competencies: Competency[];
+  initialActivity?: (AuthorActivity & { xp_reward?: number | null }) | null;
   onClose: () => void;
-  onSave: (payload: Record<string, unknown>) => Promise<void>;
+  onSave: (payload: Record<string, unknown>, activityId?: string) => Promise<void>;
 }
 
 const ACTIVITY_TYPES: Array<{ id: ActivityType; label: string }> = [
@@ -20,45 +27,104 @@ const ACTIVITY_TYPES: Array<{ id: ActivityType; label: string }> = [
   { id: 'fill_blank', label: 'Preencher Lacunas' },
 ];
 
-export function ActivityFormModal({ competencies, onClose, onSave }: ActivityFormModalProps) {
-  const [activityType, setActivityType] = useState<ActivityType>('multiple_choice');
-  const [prompt, setPrompt] = useState('');
-  const [instruction, setInstruction] = useState('');
-  const [difficulty, setDifficulty] = useState<DifficultyLevel>('medium');
-  const [bloomLevel, setBloomLevel] = useState<BloomLevel>('understand');
-  const [competencyId, setCompetencyId] = useState<string>(competencies[0]?.id || '');
-  const [explanation, setExplanation] = useState('');
+export function ActivityFormModal({
+  competencies,
+  initialActivity,
+  onClose,
+  onSave,
+}: ActivityFormModalProps) {
+  const cp = initialActivity?.content_payload ?? {};
+  const ak = initialActivity?.answer_key ?? {};
+
+  const [activityType, setActivityType] = useState<ActivityType>(
+    initialActivity?.activity_type ?? 'multiple_choice',
+  );
+  const [prompt, setPrompt] = useState(initialActivity?.prompt ?? '');
+  const [instruction, setInstruction] = useState(initialActivity?.instruction ?? '');
+  const [difficulty, setDifficulty] = useState<DifficultyLevel>(
+    initialActivity?.difficulty ?? 'medium',
+  );
+  const [bloomLevel, setBloomLevel] = useState<BloomLevel>(
+    initialActivity?.bloom_level ?? 'understand',
+  );
+  const [competencyId, setCompetencyId] = useState<string>(
+    initialActivity?.competency_id ?? competencies[0]?.id ?? '',
+  );
+  const [xpReward, setXpReward] = useState<string>(
+    initialActivity?.xp_reward !== undefined && initialActivity?.xp_reward !== null
+      ? String(initialActivity.xp_reward)
+      : '',
+  );
+  const [explanation, setExplanation] = useState(initialActivity?.explanation ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Type-specific fields
-  const [options, setOptions] = useState([
-    { id: 'a', text: '' },
-    { id: 'b', text: '' },
-    { id: 'c', text: '' },
-  ]);
-  const [correctOptId, setCorrectOptId] = useState('a');
+  const [options, setOptions] = useState<Array<{ id: string; text: string }>>(
+    Array.isArray(cp.options)
+      ? (cp.options as Array<{ id: string; text: string }>)
+      : [
+          { id: 'a', text: '' },
+          { id: 'b', text: '' },
+          { id: 'c', text: '' },
+        ],
+  );
+  const [correctOptId, setCorrectOptId] = useState<string>(
+    Array.isArray(ak.correct_option_ids) && ak.correct_option_ids.length > 0
+      ? String(ak.correct_option_ids[0])
+      : 'a',
+  );
 
-  const [tfStatement, setTfStatement] = useState('');
-  const [tfCorrect, setTfCorrect] = useState(true);
+  const [tfStatement, setTfStatement] = useState(String(cp.statement ?? ''));
+  const [tfCorrect, setTfCorrect] = useState(
+    typeof ak.correct === 'boolean' ? ak.correct : true,
+  );
 
-  const [pairs, setPairs] = useState([
-    { id: '1', left: '', right: '' },
-    { id: '2', left: '', right: '' },
-  ]);
+  const [pairs, setPairs] = useState<Array<{ id: string; left: string; right: string }>>(() => {
+    const lefts = Array.isArray(cp.left_items)
+      ? (cp.left_items as Array<{ id: string; text: string }>)
+      : [];
+    const rights = Array.isArray(cp.right_items)
+      ? (cp.right_items as Array<{ id: string; text: string }>)
+      : [];
+    const keyMap = (ak.pairs as Record<string, string>) || {};
+    if (lefts.length >= 2) {
+      return lefts.map((l, i) => {
+        const rId = keyMap[l.id];
+        const rObj = rights.find((r) => r.id === rId) ?? rights[i];
+        return { id: String(i + 1), left: l.text, right: rObj?.text ?? '' };
+      });
+    }
+    return [
+      { id: '1', left: '', right: '' },
+      { id: '2', left: '', right: '' },
+    ];
+  });
 
-  const [orderItems, setOrderItems] = useState([
-    { id: 's1', text: '' },
-    { id: 's2', text: '' },
-    { id: 's3', text: '' },
-  ]);
+  const [orderItems, setOrderItems] = useState<Array<{ id: string; text: string }>>(() => {
+    if (Array.isArray(cp.items) && cp.items.length >= 2) {
+      return (cp.items as Array<{ id: string; text: string }>).map((it, idx) => ({
+        id: it.id || `s${idx + 1}`,
+        text: it.text,
+      }));
+    }
+    return [
+      { id: 's1', text: '' },
+      { id: 's2', text: '' },
+      { id: 's3', text: '' },
+    ];
+  });
 
-  const [fcFront, setFcFront] = useState('');
-  const [fcHint, setFcHint] = useState('');
-  const [fcBack, setFcBack] = useState('');
+  const [fcFront, setFcFront] = useState(String(cp.front ?? ''));
+  const [fcHint, setFcHint] = useState(String(cp.hint ?? ''));
+  const [fcBack, setFcBack] = useState(String(ak.back ?? ''));
 
-  const [fbTemplate, setFbTemplate] = useState('O conceito principal é {{b1}}.');
-  const [fbAnswers, setFbAnswers] = useState('');
+  const [fbTemplate, setFbTemplate] = useState(
+    String(cp.template ?? 'O conceito principal é {{b1}}.'),
+  );
+  const [fbAnswers, setFbAnswers] = useState(() => {
+    const map = (ak.accepted_answers as Record<string, string[]>) || {};
+    return Array.isArray(map.b1) ? map.b1.join(', ') : '';
+  });
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -120,17 +186,21 @@ export function ActivityFormModal({ competencies, onClose, onSave }: ActivityFor
 
     setSaving(true);
     try {
-      await onSave({
-        activity_type: activityType,
-        prompt: prompt.trim(),
-        instruction: instruction.trim(),
-        difficulty,
-        bloom_level: bloomLevel,
-        competency_id: competencyId || null,
-        content_payload,
-        answer_key,
-        explanation: explanation.trim(),
-      });
+      await onSave(
+        {
+          activity_type: activityType,
+          prompt: prompt.trim(),
+          instruction: instruction.trim(),
+          difficulty,
+          bloom_level: bloomLevel,
+          competency_id: competencyId || null,
+          xp_reward: xpReward.trim() === '' ? null : Number(xpReward),
+          content_payload,
+          answer_key,
+          explanation: explanation.trim(),
+        },
+        initialActivity?.id,
+      );
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao salvar atividade.');
@@ -143,12 +213,14 @@ export function ActivityFormModal({ competencies, onClose, onSave }: ActivityFor
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Nova atividade"
+      aria-label={initialActivity ? 'Editar atividade' : 'Nova atividade'}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
     >
       <Card className="max-h-[90dvh] w-full max-w-2xl overflow-y-auto p-6">
         <div className="flex items-center justify-between gap-2 pb-3">
-          <h2 className="text-xl font-black text-slate-900">Nova Atividade Interativa</h2>
+          <h2 className="text-xl font-black text-slate-900">
+            {initialActivity ? 'Editar Atividade' : 'Nova Atividade Interativa'}
+          </h2>
           <button
             type="button"
             onClick={onClose}
@@ -166,8 +238,8 @@ export function ActivityFormModal({ competencies, onClose, onSave }: ActivityFor
         )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <label className="space-y-1">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+            <label className="space-y-1 sm:col-span-2">
               <span className="text-xs font-extrabold uppercase text-slate-600">Tipo</span>
               <select
                 value={activityType}
@@ -196,6 +268,20 @@ export function ActivityFormModal({ competencies, onClose, onSave }: ActivityFor
             </label>
 
             <label className="space-y-1">
+              <span className="text-xs font-extrabold uppercase text-slate-600">XP (opcional)</span>
+              <Input
+                type="number"
+                min={0}
+                max={500}
+                placeholder="Padrão"
+                value={xpReward}
+                onChange={(e) => setXpReward(e.target.value)}
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="space-y-1">
               <span className="text-xs font-extrabold uppercase text-slate-600">Bloom</span>
               <select
                 value={bloomLevel}
@@ -210,27 +296,25 @@ export function ActivityFormModal({ competencies, onClose, onSave }: ActivityFor
                 <option value="create">Criar</option>
               </select>
             </label>
-          </div>
 
-          {competencies.length > 0 && (
-            <label className="block space-y-1">
-              <span className="text-xs font-extrabold uppercase text-slate-600">
-                Competência vinculada (Domínio)
-              </span>
-              <select
-                value={competencyId}
-                onChange={(e) => setCompetencyId(e.target.value)}
-                className="min-h-11 w-full rounded-2xl border-2 border-slate-200 bg-slate-50 px-3 text-sm font-bold"
-              >
-                <option value="">Sem competência específica</option>
-                {competencies.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.code} — {c.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
+            {competencies.length > 0 && (
+              <label className="space-y-1">
+                <span className="text-xs font-extrabold uppercase text-slate-600">Competência</span>
+                <select
+                  value={competencyId}
+                  onChange={(e) => setCompetencyId(e.target.value)}
+                  className="min-h-11 w-full rounded-2xl border-2 border-slate-200 bg-slate-50 px-3 text-sm font-bold"
+                >
+                  <option value="">Sem competência</option>
+                  {competencies.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.code} — {c.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
 
           <label className="block space-y-1">
             <span className="text-xs font-extrabold uppercase text-slate-600">Enunciado *</span>
@@ -252,7 +336,6 @@ export function ActivityFormModal({ competencies, onClose, onSave }: ActivityFor
             />
           </label>
 
-          {/* Type-specific builders */}
           <div className="space-y-3 rounded-2xl border-2 border-slate-200 bg-slate-50/70 p-4">
             {activityType === 'multiple_choice' && (
               <>
@@ -437,7 +520,7 @@ export function ActivityFormModal({ competencies, onClose, onSave }: ActivityFor
                   required
                   value={fbAnswers}
                   onChange={(e) => setFbAnswers(e.target.value)}
-                  placeholder="Respostas aceitas separadas por vírgula (ex.: mediana, valor central)"
+                  placeholder="Respostas aceitas separadas por vírgula"
                 />
               </>
             )}
@@ -445,11 +528,11 @@ export function ActivityFormModal({ competencies, onClose, onSave }: ActivityFor
 
           <label className="block space-y-1">
             <span className="text-xs font-extrabold uppercase text-slate-600">
-              Explicação pedagógica (exibida no feedback)
+              Explicação pedagógica (feedback)
             </span>
             <Textarea
               rows={2}
-              placeholder="Explique o porquê da resposta correta para consolidar a aprendizagem..."
+              placeholder="Explique o porquê da resposta correta..."
               value={explanation}
               onChange={(e) => setExplanation(e.target.value)}
             />
@@ -460,7 +543,7 @@ export function ActivityFormModal({ competencies, onClose, onSave }: ActivityFor
               Cancelar
             </Button>
             <Button type="submit" variant="brand" disabled={saving}>
-              {saving ? 'Salvando...' : 'Salvar atividade'}
+              {saving ? 'Salvando...' : initialActivity ? 'Salvar alterações' : 'Salvar atividade'}
             </Button>
           </div>
         </form>

@@ -251,6 +251,14 @@ class Lesson(Base):
         UUID(as_uuid=True), nullable=True
     )
     ai_generated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    difficulty: Mapped[str] = mapped_column(String(20), nullable=False, default="medium")
+    xp_reward: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    availability: Mapped[str] = mapped_column(String(20), nullable=False, default="available")
+    available_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    learning_objectives: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    content_changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -275,6 +283,54 @@ class Lesson(Base):
         back_populates="lesson",
         cascade="all, delete-orphan",
         order_by="LessonVersion.version_number.desc()",
+    )
+    prerequisite_links: Mapped[list[LessonPrerequisite]] = relationship(
+        foreign_keys="LessonPrerequisite.lesson_id",
+        cascade="all, delete-orphan",
+    )
+    competency_links: Mapped[list[LessonCompetency]] = relationship(
+        cascade="all, delete-orphan",
+    )
+
+    @property
+    def prerequisite_ids(self) -> list[uuid.UUID]:
+        return [link.prerequisite_id for link in self.prerequisite_links]
+
+    @property
+    def competency_ids(self) -> list[uuid.UUID]:
+        return [link.competency_id for link in self.competency_links]
+
+
+class LessonPrerequisite(Base):
+    __tablename__ = "lesson_prerequisites"
+
+    lesson_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("lessons.id", ondelete="CASCADE"), primary_key=True
+    )
+    prerequisite_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("lessons.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class LessonCompetency(Base):
+    __tablename__ = "lesson_competencies"
+
+    lesson_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("lessons.id", ondelete="CASCADE"), primary_key=True
+    )
+    competency_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("competencies.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class SubjectTeacher(Base):
+    __tablename__ = "subject_teachers"
+
+    subject_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("subjects.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )
 
 
@@ -338,6 +394,7 @@ class Activity(Base):
     answer_key: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     explanation: Mapped[str] = mapped_column(Text, nullable=False, default="")
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    xp_reward: Mapped[int | None] = mapped_column(Integer, nullable=True)
     ai_generated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -385,6 +442,7 @@ class ActivityVersion(Base):
     answer_key: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     explanation: Mapped[str] = mapped_column(Text, nullable=False, default="")
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    xp_reward: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
     )

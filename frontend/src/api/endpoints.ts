@@ -127,6 +127,55 @@ export const api = {
   }) => apiFetch<SubjectSummary>('/builder/subjects', { method: 'POST', body }),
   builderGetSubjectTree: (subjectId: string) =>
     apiFetch<SubjectTree<AuthorLesson>>(`/builder/subjects/${subjectId}`),
+  builderGetCatalog: () =>
+    apiFetch<import('@/features/builder/studioTypes').StudioCatalog>('/builder/catalog'),
+  builderGetLightTree: (subjectId: string) =>
+    apiFetch<import('@/features/builder/studioTypes').StudioSubjectTree>(
+      `/builder/subjects/${subjectId}?light=true`,
+    ),
+  builderCreateDegreeProgram: (body: {
+    title: string;
+    code?: string;
+    description?: string;
+    organization_id?: string | null;
+  }) =>
+    apiFetch<import('@/features/builder/studioTypes').DegreeProgram>('/builder/degree-programs', {
+      method: 'POST',
+      body,
+    }),
+  builderUpdateDegreeProgram: (degreeId: string, body: Record<string, unknown>) =>
+    apiFetch<import('@/features/builder/studioTypes').DegreeProgram>(
+      `/builder/degree-programs/${degreeId}`,
+      { method: 'PATCH', body },
+    ),
+  builderRestoreSubject: (subjectId: string) =>
+    apiFetch<SubjectSummary>(`/builder/subjects/${subjectId}/restore`, { method: 'POST' }),
+  builderListTeachers: (orgId?: string | null) =>
+    apiFetch<{ items: import('@/features/builder/studioTypes').TeacherCandidate[] }>(
+      `/builder/teachers${orgId ? `?organization_id=${orgId}` : ''}`,
+    ),
+  builderGetSubjectTeachers: (subjectId: string) =>
+    apiFetch<{ items: import('@/features/builder/studioTypes').TeacherCandidate[] }>(
+      `/builder/subjects/${subjectId}/teachers`,
+    ),
+  builderSetSubjectTeachers: (subjectId: string, userIds: string[]) =>
+    apiFetch<{ items: import('@/features/builder/studioTypes').TeacherCandidate[] }>(
+      `/builder/subjects/${subjectId}/teachers`,
+      { method: 'PUT', body: { user_ids: userIds } },
+    ),
+  builderMove: (body: {
+    entity_type: 'learning_path' | 'module' | 'lesson';
+    id: string;
+    new_parent_id: string;
+  }) =>
+    apiFetch<{ id: string; new_parent_id: string; position: number }>('/builder/move', {
+      method: 'POST',
+      body,
+    }),
+  builderGetLesson: (lessonId: string) =>
+    apiFetch<import('@/features/builder/studioTypes').StudioLessonDetail>(
+      `/builder/lessons/${lessonId}`,
+    ),
   builderUpdateSubject: (subjectId: string, body: Record<string, unknown>) =>
     apiFetch<SubjectSummary>(`/builder/subjects/${subjectId}`, { method: 'PATCH', body }),
   builderDeleteSubject: (subjectId: string) =>
@@ -142,6 +191,24 @@ export const api = {
       method: 'POST',
       body,
     }),
+  builderUpdateUnit: (unitId: string, body: { title?: string; description?: string }) =>
+    apiFetch<{ id: string; title: string }>(`/builder/units/${unitId}`, { method: 'PATCH', body }),
+  builderDeleteUnit: (unitId: string) =>
+    apiFetch<{ message: string }>(`/builder/units/${unitId}`, { method: 'DELETE' }),
+  builderUpdatePath: (pathId: string, body: { title?: string; description?: string }) =>
+    apiFetch<{ id: string; title: string }>(`/builder/learning-paths/${pathId}`, {
+      method: 'PATCH',
+      body,
+    }),
+  builderDeletePath: (pathId: string) =>
+    apiFetch<{ message: string }>(`/builder/learning-paths/${pathId}`, { method: 'DELETE' }),
+  builderUpdateModule: (moduleId: string, body: { title?: string; description?: string }) =>
+    apiFetch<{ id: string; title: string }>(`/builder/modules/${moduleId}`, {
+      method: 'PATCH',
+      body,
+    }),
+  builderDeleteModule: (moduleId: string) =>
+    apiFetch<{ message: string }>(`/builder/modules/${moduleId}`, { method: 'DELETE' }),
   builderCreatePath: (unitId: string, body: { title: string; description?: string }) =>
     apiFetch<{ id: string; title: string }>(`/builder/units/${unitId}/learning-paths`, {
       method: 'POST',
@@ -177,7 +244,10 @@ export const api = {
     parent_id: string;
     ordered_ids: string[];
   }) => apiFetch<{ reordered: Array<{ id: string; position: number }> }>('/builder/reorder', { method: 'POST', body }),
-  builderDuplicate: (entityType: 'subject' | 'lesson', id: string) =>
+  builderDuplicate: (
+    entityType: 'subject' | 'unit' | 'learning_path' | 'module' | 'lesson' | 'activity',
+    id: string,
+  ) =>
     apiFetch<Record<string, unknown>>('/builder/duplicate', {
       method: 'POST',
       body: { entity_type: entityType, id },

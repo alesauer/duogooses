@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any, Literal
 
 from flask import jsonify, request
@@ -34,7 +35,6 @@ from app.modules.content.models import (
 from app.modules.content.schemas import CreateActivityPayload, validate_activity_contract
 from app.modules.content.service import (
     build_subject_tree,
-    duplicate_entity,
     ensure_author_for_org,
     export_subject_bundle,
     import_subject_bundle,
@@ -50,6 +50,7 @@ from app.modules.content.service import (
     slugify,
     subject_visibility_filter,
 )
+from app.modules.content.studio import apply_lesson_relations, duplicate_any, touch_lesson_content
 
 content_blp = Blueprint(
     "content",
@@ -123,6 +124,13 @@ class LessonUpdate(BaseModel):
     objective: str | None = Field(default=None, max_length=2000)
     content_html: str | None = Field(default=None, max_length=50000)
     estimated_minutes: int | None = Field(default=None, ge=1, le=180)
+    difficulty: Literal["easy", "medium", "hard"] | None = None
+    xp_reward: int | None = Field(default=None, ge=0, le=500)
+    availability: Literal["available", "scheduled", "hidden"] | None = None
+    available_from: datetime | None = None
+    learning_objectives: list[str] | None = Field(default=None, max_length=20)
+    prerequisite_ids: list[str] | None = Field(default=None, max_length=30)
+    competency_ids: list[str] | None = Field(default=None, max_length=30)
 
 
 class ActivityUpdate(BaseModel):
@@ -140,6 +148,7 @@ class ActivityUpdate(BaseModel):
     content_payload: dict[str, Any] | None = None
     answer_key: dict[str, Any] | None = None
     explanation: str | None = Field(default=None, max_length=4000)
+    xp_reward: int | None = Field(default=None, ge=0, le=500)
 
 
 class ReorderPayload(BaseModel):
@@ -149,7 +158,7 @@ class ReorderPayload(BaseModel):
 
 
 class DuplicatePayload(BaseModel):
-    entity_type: Literal["subject", "lesson"]
+    entity_type: Literal["subject", "unit", "learning_path", "module", "lesson", "activity"]
     id: str
 
 
@@ -472,7 +481,8 @@ def builder_subject_detail(subject_id: str):
     sid = parse_uuid(subject_id, "subject_id")
 
     if request.method == "GET":
-        return jsonify(build_subject_tree(sid, ctx, author_view=True)), 200
+        light = request.args.get("light", "").lower() in {"1", "true", "yes"}
+        return jsonify(build_subject_tree(sid, ctx, author_view=True, light=light)), 200
 
     subject = db.session.get(Subject, sid)
     if subject is None:
@@ -823,6 +833,22 @@ def builder_manage_lesson(lesson_id: str):
         lesson.content_html = payload.content_html
     if payload.estimated_minutes is not None:
         lesson.estimated_minutes = payload.estimated_minutes
+    if payload.difficulty is not None:
+        lesson.difficulty = payload.difficulty
+    if "xp_reward" in payload.model_fields_set:
+        lesson.xp_reward = payload.xp_reward
+    if payload.availability is not None:
+        lesson.availability = payload.availability
+    if "available_from" in payload.model_fields_set:
+        lesson.available_from = payload.available_from
+    if payload.learning_objectives is not None:
+        lesson.learning_objectives = [o.strip() for o in payload.learning_objectives if o.strip()]
+    apply_lesson_relations(
+        lesson,
+        prerequisite_ids=payload.prerequisite_ids,
+        competency_ids=payload.competency_ids,
+    )
+    touch_lesson_content(lesson)
     db.session.commit()
     return jsonify(serialize_lesson_author(lesson, include_activities=True)), 200
 
@@ -864,7 +890,9 @@ def builder_create_activity(lesson_id: str):
         ai_generated=payload.ai_generated,
         created_by_id=ctx.user_id,
     )
+    act.xp_reward = payload.xp_reward if hasattr(payload, "xp_reward") else None
     db.session.add(act)
+    touch_lesson_content(lesson)
     db.session.commit()
     return jsonify(serialize_activity_author(act)), 201
 
@@ -911,6 +939,10 @@ def builder_manage_activity(activity_id: str):
         act.instruction = payload.instruction.strip()
     if payload.explanation is not None:
         act.explanation = payload.explanation.strip()
+    if "xp_reward" in payload.model_fields_set:
+        act.xp_reward = payload.xp_reward
+    if lesson is not None:
+        touch_lesson_content(lesson)
 
     db.session.commit()
     return jsonify(serialize_activity_author(act)), 200
@@ -935,7 +967,7 @@ def builder_reorder():
 def builder_duplicate():
     ctx = get_current_access()
     payload = DuplicatePayload.model_validate(request.get_json(silent=True) or {})
-    result = duplicate_entity(payload.entity_type, parse_uuid(payload.id, "id"), ctx)
+    result = duplicate_any(payload.entity_type, parse_uuid(payload.id, "id"), ctx)
     return jsonify(result), 201
 
 

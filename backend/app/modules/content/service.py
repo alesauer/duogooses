@@ -15,6 +15,7 @@ from app.modules.content.models import (
     Activity,
     ActivityVersion,
     Competency,
+    DegreeProgram,
     LearningPath,
     Lesson,
     LessonVersion,
@@ -28,6 +29,17 @@ from app.modules.content.schemas import validate_activity_contract
 def slugify(value: str, prefix: str = "item") -> str:
     cleaned = re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
     return cleaned[:110] or f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+def tenant_degree_filter(ctx: UserAccessContext):
+    if ctx.is_platform_admin:
+        return True
+    if ctx.allowed_org_ids:
+        return or_(
+            DegreeProgram.organization_id.is_(None),
+            DegreeProgram.organization_id.in_(ctx.allowed_org_ids),
+        )
+    return DegreeProgram.organization_id.is_(None)
 
 
 def subject_visibility_filter(ctx: UserAccessContext):
@@ -141,6 +153,7 @@ def serialize_activity_author(act: Activity) -> dict[str, Any]:
         "answer_key": act.answer_key,
         "explanation": act.explanation,
         "position": act.position,
+        "xp_reward": act.xp_reward,
         "ai_generated": act.ai_generated,
         "updated_at": isoformat_utc(act.updated_at),
     }
@@ -163,6 +176,14 @@ def serialize_lesson_author(lesson: Lesson, include_activities: bool = True) -> 
             str(lesson.published_version_id) if lesson.published_version_id else None
         ),
         "ai_generated": lesson.ai_generated,
+        "difficulty": lesson.difficulty,
+        "xp_reward": lesson.xp_reward,
+        "availability": lesson.availability,
+        "available_from": isoformat_utc(lesson.available_from),
+        "learning_objectives": list(lesson.learning_objectives or []),
+        "prerequisite_ids": [str(i) for i in lesson.prerequisite_ids],
+        "competency_ids": [str(i) for i in lesson.competency_ids],
+        "has_unpublished_changes": has_unpublished_changes(lesson),
         "published_at": isoformat_utc(lesson.published_at),
         "updated_at": isoformat_utc(lesson.updated_at),
     }
@@ -174,11 +195,54 @@ def serialize_lesson_author(lesson: Lesson, include_activities: bool = True) -> 
     return data
 
 
+def has_unpublished_changes(lesson: Lesson) -> bool:
+    if lesson.published_at is None or lesson.status != "published":
+        return False
+    changed = lesson.content_changed_at
+    published = lesson.published_at
+    if changed is None:
+        return False
+    return changed > published
+
+
+def _html_has_text(html: str) -> bool:
+    import re as _re
+
+    if not html:
+        return False
+    if _re.search(r"<(img|iframe|table|pre|hr)\b", html, flags=_re.IGNORECASE):
+        return True
+    return bool(_re.sub(r"<[^>]+>", "", html).strip())
+
+
+def serialize_lesson_summary(lesson: Lesson) -> dict[str, Any]:
+    """Lightweight lesson payload for the Studio tree (no HTML body, no answer keys)."""
+    return {
+        "id": str(lesson.id),
+        "module_id": str(lesson.module_id),
+        "title": lesson.title,
+        "summary": lesson.summary,
+        "estimated_minutes": lesson.estimated_minutes,
+        "position": lesson.position,
+        "status": lesson.status,
+        "version_number": lesson.version_number,
+        "ai_generated": lesson.ai_generated,
+        "difficulty": lesson.difficulty,
+        "availability": lesson.availability,
+        "activity_count": len(lesson.activities),
+        "has_content": _html_has_text(lesson.content_html),
+        "has_objective": bool((lesson.objective or "").strip()),
+        "has_unpublished_changes": has_unpublished_changes(lesson),
+        "updated_at": isoformat_utc(lesson.updated_at),
+    }
+
+
 def build_subject_tree(
     subject_id: uuid.UUID,
     ctx: UserAccessContext,
     *,
     author_view: bool,
+    light: bool = False,
 ) -> dict[str, Any]:
     subject = db.session.scalar(
         select(Subject)
@@ -203,6 +267,10 @@ def build_subject_tree(
         if subject.status != "published":
             raise AppError("NOT_FOUND", "Disciplina não publicada.", 404)
 
+    completed_ids: set[uuid.UUID] = set()
+    if not author_view:
+        completed_ids = completed_lesson_ids(ctx.user_id)
+
     units_out = []
     for unit in sorted(subject.units, key=lambda u: u.position):
         paths_out = []
@@ -215,7 +283,9 @@ def build_subject_tree(
                 for ls in sorted(mod.lessons, key=lambda x: x.position):
                     if not author_view and ls.status != "published":
                         continue
-                    if author_view:
+                    if author_view and light:
+                        lessons_out.append(serialize_lesson_summary(ls))
+                    elif author_view:
                         lessons_out.append(serialize_lesson_author(ls, include_activities=True))
                     else:
                         lessons_out.append(
@@ -234,6 +304,8 @@ def build_subject_tree(
                                     else None
                                 ),
                                 "activity_count": len(ls.activities),
+                                "difficulty": ls.difficulty,
+                                **lesson_lock_state(ls, ctx, completed_ids),
                             }
                         )
                 if not author_view and not lessons_out:
@@ -291,6 +363,48 @@ def build_subject_tree(
     }
 
 
+def completed_lesson_ids(user_id: uuid.UUID) -> set[uuid.UUID]:
+    from app.modules.learning.models import ProgressRecord
+
+    rows = db.session.scalars(
+        select(ProgressRecord.lesson_id).where(
+            ProgressRecord.user_id == user_id, ProgressRecord.status == "completed"
+        )
+    ).all()
+    return set(rows)
+
+
+def lesson_lock_state(
+    lesson: Lesson, ctx: UserAccessContext, completed_ids: set[uuid.UUID]
+) -> dict[str, Any]:
+    """Returns {locked, lock_reason} for a student; authors are never locked."""
+    if lesson.availability == "hidden":
+        return {"locked": True, "lock_reason": "unavailable"}
+    if (
+        lesson.availability == "scheduled"
+        and lesson.available_from is not None
+        and lesson.available_from > utcnow()
+    ):
+        return {"locked": True, "lock_reason": "scheduled"}
+    missing = [pid for pid in lesson.prerequisite_ids if pid not in completed_ids]
+    if missing:
+        return {"locked": True, "lock_reason": "prerequisites"}
+    return {"locked": False, "lock_reason": None}
+
+
+def assert_lesson_unlocked(lesson: Lesson, ctx: UserAccessContext) -> None:
+    if ctx.can_author_in_org(resolve_lesson_subject(lesson).organization_id):
+        return
+    state = lesson_lock_state(lesson, ctx, completed_lesson_ids(ctx.user_id))
+    if state["locked"]:
+        messages = {
+            "unavailable": "Esta lição não está disponível no momento.",
+            "scheduled": "Esta lição será liberada em breve.",
+            "prerequisites": "Conclua os pré-requisitos desta lição para liberá-la.",
+        }
+        raise AppError("LESSON_LOCKED", messages.get(state["lock_reason"], "Lição bloqueada."), 403)
+
+
 def serialize_student_lesson(lesson: Lesson, version: LessonVersion) -> dict[str, Any]:
     return {
         "id": str(lesson.id),
@@ -302,6 +416,7 @@ def serialize_student_lesson(lesson: Lesson, version: LessonVersion) -> dict[str
         "objective": version.objective,
         "content_html": version.content_html,
         "estimated_minutes": version.estimated_minutes,
+        "difficulty": lesson.difficulty,
         "preview": False,
         "activities": [
             sanitize_activity_for_student(
@@ -385,6 +500,7 @@ def publish_lesson_snapshot(lesson: Lesson, ctx: UserAccessContext) -> tuple[Les
                 answer_key=dict(act.answer_key),
                 explanation=act.explanation,
                 position=pos,
+                xp_reward=act.xp_reward,
             )
         )
 

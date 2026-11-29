@@ -35,3 +35,7 @@ Mudanças relevantes em ordem cronológica inversa. Não registrar cada alteraç
 ### 2026-11-28 — Fundação do monorepo, ADRs, Docker Compose, CI e PWA shell
 - Added: estrutura monorepo (`backend/`, `frontend/`, `infra/`, `.github/workflows/ci.yml`), Dockerfiles multi-stage, `docker-compose.yml`, `docker-compose.dev.yml`, `docker-compose.dokploy.yml` e `.env.example`.
 - Docs: registrados ADRs 007–014 em `docs/15-DECISIONS-ADRS.md` e guia operacional em `docs/18-DEPLOYMENT-OPERATIONS.md`.
+
+## [2026-11-29] Reformulação do Content Builder -> Studio de Conteúdo
+- **Backend**: Migration `0005_studio_lesson_settings`, blueprint `studio_blp` (`/catalog`, `/move`, `/teachers`, `/restore`, `light=true`, deep duplicate, cycle detection em pré-requisitos, `xp_reward` e lock de pré-requisitos no runtime).
+- **Frontend**: Novo `ContentBuilderPage.tsx` (Studio de Conteúdo em 4 áreas), `ContentTree.tsx`, `LessonEditorPane.tsx` (5 abas + editor TipTap estilo Notion), `PropertiesPanel.tsx`, `CatalogModal.tsx`, `ActivityFormModal.tsx` (edição + XP), `useAutosave.ts` e testes em `ContentBuilderStudio.test.tsx`.

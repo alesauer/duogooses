@@ -105,6 +105,7 @@ class CreateActivityPayload(BaseModel):
     content_payload: dict[str, Any]
     answer_key: dict[str, Any]
     explanation: str = Field(default="", max_length=4000)
+    xp_reward: int | None = Field(default=None, ge=0, le=500)
     ai_generated: bool = False
 
 
