@@ -4,7 +4,7 @@ import re
 import uuid
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.core.errors import AppError
@@ -61,6 +61,56 @@ def ensure_author_for_org(ctx: UserAccessContext, org_id: uuid.UUID | None) -> N
             "Permissão insuficiente para editar conteúdo neste escopo organizacional.",
             403,
         )
+
+
+def purge_activities_runtime_refs(activity_ids: list[uuid.UUID]) -> None:
+    """Remove dependent runtime rows referencing Activity/ActivityVersion before deletion."""
+    if not activity_ids:
+        return
+    from app.modules.adaptive.models import ReviewItem
+    from app.modules.learning.models import Attempt
+
+    av_ids = list(
+        db.session.scalars(
+            select(ActivityVersion.id).where(ActivityVersion.activity_id.in_(activity_ids))
+        ).all()
+    )
+    if av_ids:
+        db.session.execute(delete(ReviewItem).where(ReviewItem.activity_version_id.in_(av_ids)))
+        db.session.execute(delete(Attempt).where(Attempt.activity_version_id.in_(av_ids)))
+    db.session.execute(delete(ReviewItem).where(ReviewItem.activity_id.in_(activity_ids)))
+    db.session.execute(delete(Attempt).where(Attempt.activity_id.in_(activity_ids)))
+    if av_ids:
+        db.session.execute(delete(ActivityVersion).where(ActivityVersion.id.in_(av_ids)))
+    db.session.flush()
+
+
+def purge_lessons_runtime_refs(lesson_ids: list[uuid.UUID]) -> None:
+    """Remove dependent runtime rows referencing Lesson/LessonVersion before deletion."""
+    if not lesson_ids:
+        return
+    from app.modules.learning.models import LessonSession, ProgressRecord
+
+    act_ids = list(
+        db.session.scalars(select(Activity.id).where(Activity.lesson_id.in_(lesson_ids))).all()
+    )
+    purge_activities_runtime_refs(act_ids)
+
+    lv_ids = list(
+        db.session.scalars(
+            select(LessonVersion.id).where(LessonVersion.lesson_id.in_(lesson_ids))
+        ).all()
+    )
+    db.session.execute(delete(ProgressRecord).where(ProgressRecord.lesson_id.in_(lesson_ids)))
+    if lv_ids:
+        db.session.execute(delete(LessonSession).where(LessonSession.lesson_version_id.in_(lv_ids)))
+    db.session.execute(delete(LessonSession).where(LessonSession.lesson_id.in_(lesson_ids)))
+    if lv_ids:
+        db.session.execute(
+            delete(ActivityVersion).where(ActivityVersion.lesson_version_id.in_(lv_ids))
+        )
+        db.session.execute(delete(LessonVersion).where(LessonVersion.id.in_(lv_ids)))
+    db.session.flush()
 
 
 def resolve_subject_org_id(subject_id: uuid.UUID) -> tuple[Subject, uuid.UUID | None]:

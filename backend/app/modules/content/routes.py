@@ -40,6 +40,8 @@ from app.modules.content.service import (
     export_subject_bundle,
     import_subject_bundle,
     publish_lesson_snapshot,
+    purge_activities_runtime_refs,
+    purge_lessons_runtime_refs,
     reorder_children,
     resolve_lesson_subject,
     resolve_subject_org_id,
@@ -564,6 +566,14 @@ def builder_subject_detail(subject_id: str):
     if request.method == "DELETE":
         if not ctx.can_publish_in_org(subject.organization_id):
             raise AppError("FORBIDDEN", "Apenas administradores podem remover disciplinas.", 403)
+        lesson_ids = list(
+            db.session.scalars(
+                select(Lesson.id)
+                .join(Module, Module.id == Lesson.module_id)
+                .where(Module.subject_id == subject.id)
+            ).all()
+        )
+        purge_lessons_runtime_refs(lesson_ids)
         record_audit_log(
             "builder.subject_deleted",
             "subject",
@@ -945,6 +955,10 @@ def builder_manage_module(module_id: str):
     ensure_author_for_org(ctx, org_id)
 
     if request.method == "DELETE":
+        lesson_ids = list(
+            db.session.scalars(select(Lesson.id).where(Lesson.module_id == mod.id)).all()
+        )
+        purge_lessons_runtime_refs(lesson_ids)
         db.session.delete(mod)
         db.session.commit()
         return jsonify({"message": "Módulo removido."}), 200
@@ -1010,6 +1024,7 @@ def builder_manage_lesson(lesson_id: str):
     if request.method == "GET":
         return jsonify(serialize_lesson_author(lesson, include_activities=True)), 200
     if request.method == "DELETE":
+        purge_lessons_runtime_refs([lesson.id])
         db.session.delete(lesson)
         db.session.commit()
         return jsonify({"message": "Lição removida."}), 200
@@ -1102,6 +1117,7 @@ def builder_manage_activity(activity_id: str):
     ensure_author_for_org(ctx, subj.organization_id if subj else None)
 
     if request.method == "DELETE":
+        purge_activities_runtime_refs([act.id])
         db.session.delete(act)
         db.session.commit()
         return jsonify({"message": "Atividade removida."}), 200

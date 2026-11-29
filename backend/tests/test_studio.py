@@ -400,3 +400,9 @@ def test_flexible_direct_modules_and_independent_trails(client, auth_helpers):
     assert del_trail.status_code == 200
     assert client.get(f"/api/v1/builder/lessons/{l1_id}", headers=admin).status_code == 200
     assert client.get(f"/api/v1/builder/lessons/{l2_id}", headers=admin).status_code == 200
+
+    # Student starts a session on l1, then admin deletes the subject cleanly (no FK 500 error)
+    sess = client.post("/api/v1/lesson-sessions", headers=student, json={"lesson_id": l1_id})
+    assert sess.status_code in (200, 201)
+    del_subj = client.delete(f"/api/v1/builder/subjects/{subj_id}", headers=admin)
+    assert del_subj.status_code == 200
