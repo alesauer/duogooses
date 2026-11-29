@@ -145,10 +145,10 @@ Fora do primeiro MVP: marketplace público, ligas avançadas, aplicativo publica
   - Backend completo e validado (17/17 testes Pytest contra PostgreSQL 16 + Ruff sem erros): `auth`, `users` (LGPD), `organizations` (multi-tenancy + turmas + matrículas), `content` (Content Builder + fluxo editorial + versionamento imutável + reorder + duplicação + import/export), `learning`, `gamification`, `adaptive`, `sync`, `ai_tutor`, `analytics` e `cli.py` (`seed-demo` opcional).
   - Frontend completo mobile-first e PWA validado (`tsc --noEmit`, `eslint .` sem warnings, Vitest 6/6, build PWA `dist/sw.js` + `manifest.webmanifest`): Design System, 19 componentes `learning-ui` + mascote original, 6 tipos de atividade interativos, Content Builder visual (TipTap + `@dnd-kit` + KaTeX + Preview + IA), Painel Docente (Recharts + turmas/matrículas) e adaptadores offline IndexedDB preparados para Capacitor.
   - Stack Docker Compose completo em execução e validado com smoke tests (`infra/smoke_test.py`) com todos os 5 serviços saudáveis (`frontend`, `backend`, `worker`, `postgres`, `redis`).
-- **Fase 7 (Reestruturação do Content Builder — 4 Ambientes + Unidades Opcionais + Trilhas Independentes — ADR-015) — CONFIRMADO**:
-  - Migrations `0005_studio_lesson_settings` e `0006_flexible_modules_trails` aplicadas e validadas (`21/21` testes Pytest + Ruff sem erros).
-  - Hierarquia flexível (`Curso → Disciplina → [Unidade opcional] → Módulo → Lição → Atividades`) e Trilhas de Aprendizagem independentes sem duplicação de conteúdo (`learning_path_items`).
-  - Frontend `/builder` full-width em 4 ambientes dedicados: Catálogo (`Meu Studio`), Gerenciador de Conteúdo (Hotmart/Kiwify style), Editor de Lições focado e Trilhas de Aprendizagem, além de suporte a módulos diretos e trilhas publicadas para o aluno em `/learn` (`tsc --noEmit`, `eslint .`, Vitest `9/9`, `vite build` aprovados).
+- **Fase 7 & 8 (Studio em 3 Níveis: Cursos → Disciplinas → Conteúdos + Trilhas Independentes — ADR-015) — CONFIRMADO**:
+  - Migrations `0005_studio_lesson_settings`, `0006_flexible_modules_trails` e `0007_course_studio_hierarchy` aplicadas e validadas (`ruff check` sem erros, `test_studio.py` 5/5 + suíte completa Pytest validada).
+  - Navegação hierárquica estrita full-width: **Nível 1 — Meu Studio** (catálogo exclusivo de Cursos, sem misturar disciplinas) → **Nível 2 — Gerenciamento do Curso** (5 abas: Visão Geral, Disciplinas Cards/Tabela, Trilhas de Aprendizagem multi-disciplina, Professores, Configurações) → **Nível 3 — Studio da Disciplina** (unidades opcionais, módulos diretos, editor focado de lições e trilhas independentes sem duplicação).
+  - Frontend validado (`tsc --noEmit`, `eslint .`, Vitest `11/11`, `vite build` PWA).
 - **Pendência externa para deploy remoto**: credenciais/acesso do painel Dokploy e domínio de produção (`docker-compose.dokploy.yml` pronto para publicação imediata).
 
 ## 10. Como retomar em outra máquina

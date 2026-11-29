@@ -15,8 +15,17 @@ export interface DegreeProgram {
   title: string;
   code: string;
   description: string;
+  image_url?: string;
   status: EditorialStatus;
   subject_count?: number;
+  published_subject_count?: number;
+  draft_subject_count?: number;
+  module_count?: number;
+  lesson_count?: number;
+  published_lesson_count?: number;
+  trail_count?: number;
+  student_count?: number;
+  teachers?: TeacherCandidate[];
   created_at?: string;
   updated_at?: string;
 }
@@ -29,6 +38,27 @@ export interface CatalogSubject extends SubjectSummary {
   activity_count: number;
   trail_count?: number;
   student_count?: number;
+  teachers?: TeacherCandidate[];
+}
+
+export interface CourseContentOptions {
+  degree_program_id: string;
+  subjects: Array<{
+    subject_id: string;
+    subject_title: string;
+    subject_code: string;
+    modules: Array<{
+      id: string;
+      title: string;
+      unit_title: string | null;
+      lessons: Array<{
+        id: string;
+        title: string;
+        status: string;
+        estimated_minutes: number;
+      }>;
+    }>;
+  }>;
 }
 
 export interface StudioCatalog {
@@ -114,6 +144,7 @@ export interface StudioTrailItem {
 
 export interface StudioTrailSummary {
   id: string;
+  degree_program_id?: string | null;
   subject_id: string | null;
   title: string;
   description: string;

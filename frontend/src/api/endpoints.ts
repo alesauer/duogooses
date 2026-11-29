@@ -139,6 +139,8 @@ export const api = {
     title: string;
     code?: string;
     description?: string;
+    image_url?: string;
+    status?: 'draft' | 'published' | 'archived';
     organization_id?: string | null;
   }) =>
     apiFetch<import('@/features/builder/studioTypes').DegreeProgram>('/builder/degree-programs', {
@@ -152,6 +154,19 @@ export const api = {
     ),
   builderDeleteDegreeProgram: (degreeId: string) =>
     apiFetch<{ message: string }>(`/builder/degree-programs/${degreeId}`, { method: 'DELETE' }),
+  builderGetCourseTeachers: (degreeId: string) =>
+    apiFetch<{ items: import('@/features/builder/studioTypes').TeacherCandidate[] }>(
+      `/builder/degree-programs/${degreeId}/teachers`,
+    ),
+  builderSetCourseTeachers: (degreeId: string, userIds: string[]) =>
+    apiFetch<{ items: import('@/features/builder/studioTypes').TeacherCandidate[] }>(
+      `/builder/degree-programs/${degreeId}/teachers`,
+      { method: 'PUT', body: { user_ids: userIds } },
+    ),
+  builderGetCourseContentOptions: (degreeId: string) =>
+    apiFetch<import('@/features/builder/studioTypes').CourseContentOptions>(
+      `/builder/degree-programs/${degreeId}/content-options`,
+    ),
   builderRestoreSubject: (subjectId: string) =>
     apiFetch<SubjectSummary>(`/builder/subjects/${subjectId}/restore`, { method: 'POST' }),
   builderListTeachers: (orgId?: string | null) =>
@@ -190,10 +205,19 @@ export const api = {
       `/builder/units/${unitId}/modules`,
       { method: 'POST', body },
     ),
-  builderListTrails: (subjectId?: string) =>
-    apiFetch<{ items: import('@/features/builder/studioTypes').StudioTrailSummary[] }>(
-      `/builder/trails${subjectId ? `?subject_id=${encodeURIComponent(subjectId)}` : ''}`,
-    ),
+  builderListTrails: (filter?: string | { subjectId?: string; degreeProgramId?: string }) => {
+    const params = new URLSearchParams();
+    if (typeof filter === 'string' && filter) {
+      params.set('subject_id', filter);
+    } else if (filter && typeof filter === 'object') {
+      if (filter.subjectId) params.set('subject_id', filter.subjectId);
+      if (filter.degreeProgramId) params.set('degree_program_id', filter.degreeProgramId);
+    }
+    const qs = params.toString();
+    return apiFetch<{ items: import('@/features/builder/studioTypes').StudioTrailSummary[] }>(
+      `/builder/trails${qs ? `?${qs}` : ''}`,
+    );
+  },
   builderCreateTrail: (body: Record<string, unknown>) =>
     apiFetch<import('@/features/builder/studioTypes').StudioTrailDetail>('/builder/trails', {
       method: 'POST',
@@ -308,7 +332,14 @@ export const api = {
     ordered_ids: string[];
   }) => apiFetch<{ reordered: Array<{ id: string; position: number }> }>('/builder/reorder', { method: 'POST', body }),
   builderDuplicate: (
-    entityType: 'subject' | 'unit' | 'learning_path' | 'module' | 'lesson' | 'activity',
+    entityType:
+      | 'degree_program'
+      | 'subject'
+      | 'unit'
+      | 'learning_path'
+      | 'module'
+      | 'lesson'
+      | 'activity',
     id: string,
   ) =>
     apiFetch<Record<string, unknown>>('/builder/duplicate', {

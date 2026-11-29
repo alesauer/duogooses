@@ -34,6 +34,7 @@ import { Button } from '@/components/ui/Button';
 import { Badge, Card } from '@/components/ui/Card';
 import { Input, Textarea } from '@/components/ui/Input';
 import type {
+  CourseContentOptions,
   StudioModule,
   StudioSubjectTree,
   StudioTrailDetail,
@@ -42,7 +43,8 @@ import type {
 } from './studioTypes';
 
 interface TrailsManagerViewProps {
-  tree: StudioSubjectTree;
+  tree?: StudioSubjectTree | null;
+  degreeProgramId?: string;
   canPublish: boolean;
   onNotify: (msg: string, tone?: 'success' | 'error') => void;
 }
@@ -134,8 +136,14 @@ function SortableTrailItemRow({
   );
 }
 
-export function TrailsManagerView({ tree, canPublish, onNotify }: TrailsManagerViewProps) {
+export function TrailsManagerView({
+  tree,
+  degreeProgramId,
+  canPublish,
+  onNotify,
+}: TrailsManagerViewProps) {
   const [trails, setTrails] = useState<StudioTrailSummary[]>([]);
+  const [courseOptions, setCourseOptions] = useState<CourseContentOptions | null>(null);
   const [loading, setLoading] = useState(true);
   const [activeTrail, setActiveTrail] = useState<StudioTrailDetail | null>(null);
   const [saving, setSaving] = useState(false);
@@ -174,8 +182,14 @@ export function TrailsManagerView({ tree, canPublish, onNotify }: TrailsManagerV
     async (selectId?: string) => {
       setLoading(true);
       try {
-        const res = await api.builderListTrails(tree.id);
+        const res = await api.builderListTrails(
+          tree ? { subjectId: tree.id } : { degreeProgramId },
+        );
         setTrails(res.items);
+        if (!tree && degreeProgramId) {
+          const opts = await api.builderGetCourseContentOptions(degreeProgramId);
+          setCourseOptions(opts);
+        }
         const targetId = selectId ?? activeTrail?.id ?? res.items[0]?.id;
         if (targetId && res.items.some((t) => t.id === targetId)) {
           const detail = await api.builderGetTrail(targetId);
@@ -190,13 +204,13 @@ export function TrailsManagerView({ tree, canPublish, onNotify }: TrailsManagerV
         setLoading(false);
       }
     },
-    [tree.id, activeTrail?.id, onNotify],
+    [tree, degreeProgramId, activeTrail?.id, onNotify],
   );
 
   useEffect(() => {
     void loadTrails();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tree.id]);
+  }, [tree?.id, degreeProgramId]);
 
   const handleSelectTrail = async (trailId: string) => {
     try {
@@ -214,7 +228,7 @@ export function TrailsManagerView({ tree, canPublish, onNotify }: TrailsManagerV
     setSaving(true);
     try {
       const created = await api.builderCreateTrail({
-        subject_id: tree.id,
+        ...(tree ? { subject_id: tree.id } : { degree_program_id: degreeProgramId }),
         title: newTitle.trim(),
         description: newDesc.trim(),
         target_audience: newAudience.trim(),
@@ -348,23 +362,47 @@ export function TrailsManagerView({ tree, canPublish, onNotify }: TrailsManagerV
     });
   };
 
-  // All available modules & lessons from current subject (units + direct root modules)
+  // All available modules & lessons from current subject OR all subjects in the course
   const catalogEntries = useMemo(() => {
-    const groups: Array<{ groupTitle: string; modules: StudioModule[] }> = [];
-    if (tree.modules && tree.modules.length > 0) {
-      groups.push({ groupTitle: 'Módulos diretos da disciplina', modules: tree.modules });
+    const groups: Array<{
+      groupTitle: string;
+      modules: Array<{
+        id: string;
+        title: string;
+        lessons: Array<{ id: string; title: string }>;
+      }>;
+    }> = [];
+    if (tree) {
+      if (tree.modules && tree.modules.length > 0) {
+        groups.push({ groupTitle: 'Módulos diretos da disciplina', modules: tree.modules });
+      }
+      for (const u of tree.units) {
+        const mods: StudioModule[] =
+          u.modules && u.modules.length > 0
+            ? u.modules
+            : u.learning_paths.flatMap((p) => p.modules);
+        if (mods.length > 0) {
+          groups.push({ groupTitle: u.title, modules: mods });
+        }
+      }
+      return groups;
     }
-    for (const u of tree.units) {
-      const mods =
-        u.modules && u.modules.length > 0
-          ? u.modules
-          : u.learning_paths.flatMap((p) => p.modules);
-      if (mods.length > 0) {
-        groups.push({ groupTitle: u.title, modules: mods });
+    if (courseOptions) {
+      for (const subj of courseOptions.subjects) {
+        // Respect single-subject trail scope if activeTrail is bound to one subject
+        if (activeTrail?.subject_id && subj.subject_id !== activeTrail.subject_id) continue;
+        if (subj.modules.length > 0) {
+          groups.push({
+            groupTitle: subj.subject_code
+              ? `${subj.subject_code} · ${subj.subject_title}`
+              : subj.subject_title,
+            modules: subj.modules,
+          });
+        }
       }
     }
     return groups;
-  }, [tree]);
+  }, [tree, courseOptions, activeTrail?.subject_id]);
 
   const existingTargets = useMemo(() => {
     const set = new Set<string>();

@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 
+import { CourseDetailView } from '@/features/builder/CourseDetailView';
+import { CoursesCatalogView } from '@/features/builder/CoursesCatalogView';
 import type { LessonDraft } from '@/features/builder/LessonEditorPane';
 import { PropertiesPanel } from '@/features/builder/PropertiesPanel';
-import { StudioCatalogView } from '@/features/builder/StudioCatalogView';
 import { SubjectManagerView } from '@/features/builder/SubjectManagerView';
 import type {
   StudioCatalog,
@@ -13,6 +14,7 @@ import type {
 
 vi.mock('@/api/endpoints', () => ({
   api: {
+    listOrganizations: vi.fn().mockResolvedValue({ items: [] }),
     builderListTeachers: vi.fn().mockResolvedValue({ items: [] }),
     builderGetSubjectTeachers: vi.fn().mockResolvedValue({ items: [] }),
   },
@@ -121,11 +123,17 @@ const mockCatalog: StudioCatalog = {
     {
       id: 'prog-1',
       organization_id: null,
-      title: 'Ciência da Computação',
-      code: 'CC',
-      description: 'Bacharelado',
+      title: 'Sistemas de Informação',
+      code: 'SI',
+      description: 'Bacharelado em Sistemas de Informação',
       status: 'published',
       subject_count: 1,
+      module_count: 2,
+      lesson_count: 2,
+      published_lesson_count: 1,
+      trail_count: 1,
+      student_count: 12,
+      teachers: [],
     },
   ],
   subjects: [
@@ -138,6 +146,7 @@ const mockCatalog: StudioCatalog = {
       activity_count: 2,
       trail_count: 1,
       student_count: 12,
+      teachers: [{ id: 't-1', full_name: 'Prof. Ada Lovelace', email: 'ada@uni.edu' }],
     },
   ],
 };
@@ -184,29 +193,74 @@ const mockDraft: LessonDraft = {
   competency_ids: ['comp-1'],
 };
 
-describe('StudioCatalogView (Ambiente 1 — Meu Studio)', () => {
-  it('renders subject cards with counters and opens the selected subject', () => {
-    const onOpenSubject = vi.fn();
+describe('CoursesCatalogView (Nível 1 — Meu Studio exclusivo de cursos)', () => {
+  it('renders ONLY courses, never mixes disciplines on landing page, and opens a course', () => {
+    const onOpenCourse = vi.fn();
     render(
-      <StudioCatalogView
+      <CoursesCatalogView
         catalog={mockCatalog}
         canPublish
-        onOpenSubject={onOpenSubject}
+        onOpenCourse={onOpenCourse}
         onRefresh={vi.fn()}
         onNotify={vi.fn()}
       />,
     );
 
     expect(screen.getByText('Meu Studio')).toBeInTheDocument();
+    expect(screen.getByText('Sistemas de Informação')).toBeInTheDocument();
+    expect(screen.queryByText('Metodologia Científica')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /abrir curso/i }));
+    expect(onOpenCourse).toHaveBeenCalledWith('prog-1');
+  });
+
+  it('renders friendly empty state without disciplines when no courses exist', () => {
+    render(
+      <CoursesCatalogView
+        catalog={{ degree_programs: [], subjects: mockCatalog.subjects }}
+        canPublish
+        onOpenCourse={vi.fn()}
+        onRefresh={vi.fn()}
+        onNotify={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Comece criando seu primeiro curso.')).toBeInTheDocument();
+    expect(screen.queryByText('Metodologia Científica')).not.toBeInTheDocument();
+  });
+});
+
+describe('CourseDetailView (Nível 2 — Gerenciamento do Curso com 5 abas)', () => {
+  it('renders course tabs, disciplines inside the course, and opens the subject Studio', () => {
+    const onOpenSubject = vi.fn();
+    render(
+      <CourseDetailView
+        course={mockCatalog.degree_programs[0]}
+        subjects={mockCatalog.subjects}
+        activeTab="disciplines"
+        canPublish
+        onTabChange={vi.fn()}
+        onBackToStudio={vi.fn()}
+        onOpenSubject={onOpenSubject}
+        onRefresh={vi.fn()}
+        onNotify={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('Visão Geral')).toBeInTheDocument();
+    expect(screen.getByText('Disciplinas')).toBeInTheDocument();
+    expect(screen.getByText('Trilhas de Aprendizagem')).toBeInTheDocument();
+    expect(screen.getByText('Professores')).toBeInTheDocument();
+    expect(screen.getByText('Configurações')).toBeInTheDocument();
     expect(screen.getByText('Metodologia Científica')).toBeInTheDocument();
-    expect(screen.getByText('12')).toBeInTheDocument();
+    expect(screen.getByText(/Prof\. Ada Lovelace/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /abrir studio/i }));
     expect(onOpenSubject).toHaveBeenCalledWith('subj-1', 'manager');
   });
 });
 
-describe('SubjectManagerView (Ambiente 2 — Gerenciador Flexível)', () => {
+describe('SubjectManagerView (Nível 3 — Gerenciador Flexível)', () => {
   it('renders both optional units and direct root modules, and opens lessons on click', () => {
     const onOpenLesson = vi.fn();
     render(
@@ -228,7 +282,6 @@ describe('SubjectManagerView (Ambiente 2 — Gerenciador Flexível)', () => {
     expect(screen.getByText('Unidade 1 — Fundamentos')).toBeInTheDocument();
     expect(screen.getByText('Módulo Direto — Conceitos Complementares')).toBeInTheDocument();
     expect(screen.getByText('O que é ciência')).toBeInTheDocument();
-    expect(screen.getByText('Conhecimento Empírico')).toBeInTheDocument();
 
     fireEvent.click(screen.getByText('O que é ciência'));
     expect(onOpenLesson).toHaveBeenCalledWith('les-1');

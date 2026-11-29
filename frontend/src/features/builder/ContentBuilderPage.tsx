@@ -27,9 +27,10 @@ import { Badge } from '@/components/ui/Card';
 import { isAdminPublisher, useAuthStore } from '@/stores/authStore';
 import { ActivityFormModal } from './ActivityFormModal';
 import { CatalogModal } from './CatalogModal';
+import { CourseDetailView, type CourseTab } from './CourseDetailView';
+import { CoursesCatalogView } from './CoursesCatalogView';
 import { LessonEditorPane, type LessonDraft } from './LessonEditorPane';
 import { PropertiesPanel } from './PropertiesPanel';
-import { StudioCatalogView } from './StudioCatalogView';
 import { SubjectManagerView } from './SubjectManagerView';
 import { TrailsManagerView } from './TrailsManagerView';
 import type {
@@ -129,6 +130,8 @@ export function ContentBuilderPage() {
   const user = useAuthStore((s) => s.user);
   const canPublish = isAdminPublisher(user);
 
+  const selectedCourseId = searchParams.get('course') || '';
+  const courseTab = (searchParams.get('tab') as CourseTab | null) || 'disciplines';
   const selectedSubjectId = searchParams.get('subject') || '';
   const viewParam = (searchParams.get('view') as StudioViewMode | null) || 'manager';
   const selectedLessonId = searchParams.get('lesson') || '';
@@ -170,24 +173,41 @@ export function ContentBuilderPage() {
     }, 3500);
   }, []);
 
-  // Navigation helpers via URL search params
+  // Navigation helpers via URL search params (Courses -> Course -> Subject -> Lesson)
   const goToCatalog = useCallback(() => {
     setSearchParams({});
   }, [setSearchParams]);
 
-  const goToSubject = useCallback(
-    (subjectId: string, view: 'manager' | 'trails' = 'manager') => {
-      setSearchParams({ subject: subjectId, view });
+  const goToCourse = useCallback(
+    (courseId: string, tab: CourseTab = 'disciplines') => {
+      setSearchParams({ course: courseId, tab });
     },
     [setSearchParams],
   );
 
-  const goToLesson = useCallback(
-    (subjectId: string, lessonId: string) => {
-      setActiveTab('content');
-      setSearchParams({ subject: subjectId, view: 'lesson', lesson: lessonId });
+  const goToSubject = useCallback(
+    (subjectId: string, view: 'manager' | 'trails' = 'manager', courseId?: string) => {
+      const cid = courseId ?? selectedCourseId ?? tree?.degree_program_id ?? '';
+      const params: Record<string, string> = { subject: subjectId, view };
+      if (cid) params.course = cid;
+      setSearchParams(params);
     },
-    [setSearchParams],
+    [setSearchParams, selectedCourseId, tree?.degree_program_id],
+  );
+
+  const goToLesson = useCallback(
+    (subjectId: string, lessonId: string, courseId?: string) => {
+      setActiveTab('content');
+      const cid = courseId ?? selectedCourseId ?? tree?.degree_program_id ?? '';
+      const params: Record<string, string> = {
+        subject: subjectId,
+        view: 'lesson',
+        lesson: lessonId,
+      };
+      if (cid) params.course = cid;
+      setSearchParams(params);
+    },
+    [setSearchParams, selectedCourseId, tree?.degree_program_id],
   );
 
   // Load Catalog
@@ -313,10 +333,17 @@ export function ContentBuilderPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [flushSave]);
 
-  const courseName = useMemo(() => {
-    if (!tree?.degree_program_id) return null;
-    return catalog.degree_programs.find((d) => d.id === tree.degree_program_id)?.title ?? null;
-  }, [tree, catalog.degree_programs]);
+  const effectiveCourseId = selectedCourseId || tree?.degree_program_id || '';
+  const activeCourse = useMemo(
+    () => catalog.degree_programs.find((d) => d.id === effectiveCourseId) ?? null,
+    [catalog.degree_programs, effectiveCourseId],
+  );
+  const courseName = activeCourse?.title ?? null;
+
+  const courseSubjects = useMemo(
+    () => catalog.subjects.filter((s) => s.degree_program_id === effectiveCourseId),
+    [catalog.subjects, effectiveCourseId],
+  );
 
   const allModules = useMemo(() => getAllModules(tree), [tree]);
 
@@ -558,15 +585,60 @@ export function ContentBuilderPage() {
   }
 
   // =========================================================================
-  // AMBIENTE 1: CATÁLOGO — MEU STUDIO (default when no subject is selected)
+  // NÍVEL 1: MEU STUDIO — CATÁLOGO EXCLUSIVO DE CURSOS
   // =========================================================================
-  if (!selectedSubjectId) {
+  if (!selectedCourseId && !selectedSubjectId) {
     return (
       <div className="box-border flex h-[calc(100dvh-57px)] w-full max-w-none min-w-0 flex-1 flex-col overflow-hidden bg-[#F7F8F5]">
-        <StudioCatalogView
+        <CoursesCatalogView
           catalog={catalog}
           canPublish={canPublish}
-          onOpenSubject={(id, view = 'manager') => goToSubject(id, view)}
+          onOpenCourse={(courseId) => goToCourse(courseId, 'disciplines')}
+          onRefresh={loadCatalog}
+          onNotify={showToast}
+        />
+        {toast && (
+          <div
+            role="status"
+            className={`fixed bottom-4 right-4 z-50 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-lg ${
+              toast.tone === 'error' ? 'bg-rose-600' : 'bg-slate-900'
+            }`}
+          >
+            {toast.message}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // NÍVEL 2: GERENCIAMENTO DO CURSO (5 ABAS)
+  // =========================================================================
+  if (selectedCourseId && !selectedSubjectId) {
+    if (!activeCourse) {
+      return (
+        <div className="flex flex-1 flex-col items-center justify-center p-10 text-center">
+          <p className="text-sm font-bold text-slate-600">Curso não encontrado.</p>
+          <button
+            type="button"
+            onClick={goToCatalog}
+            className="mt-3 rounded-xl bg-[#58CC02] px-4 py-2 text-xs font-extrabold text-white cursor-pointer"
+          >
+            Voltar ao Meu Studio
+          </button>
+        </div>
+      );
+    }
+    return (
+      <div className="box-border flex h-[calc(100dvh-57px)] w-full max-w-none min-w-0 flex-1 flex-col overflow-hidden bg-[#F7F8F5]">
+        <CourseDetailView
+          course={activeCourse}
+          subjects={courseSubjects}
+          activeTab={courseTab}
+          canPublish={canPublish}
+          onTabChange={(nextTab) => goToCourse(activeCourse.id, nextTab)}
+          onBackToStudio={goToCatalog}
+          onOpenSubject={(sid, view = 'manager') => goToSubject(sid, view, activeCourse.id)}
           onRefresh={loadCatalog}
           onNotify={showToast}
         />
@@ -619,14 +691,55 @@ export function ContentBuilderPage() {
             <div className="hidden h-5 w-px bg-slate-200 sm:block" />
 
             <div className="min-w-0">
-              <div className="hidden items-center gap-1 text-[11px] font-semibold text-slate-400 md:flex">
+              <nav
+                aria-label="Breadcrumb"
+                className="hidden items-center gap-1 text-[11px] font-semibold text-slate-400 md:flex"
+              >
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await flushSave();
+                    goToCatalog();
+                  }}
+                  className="hover:text-slate-700 cursor-pointer"
+                >
+                  Meu Studio
+                </button>
+                {activeCourse && (
+                  <>
+                    <ChevronRight className="h-3 w-3" />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await flushSave();
+                        goToCourse(activeCourse.id, 'disciplines');
+                      }}
+                      className="max-w-[140px] truncate hover:text-slate-700 cursor-pointer"
+                    >
+                      {activeCourse.title}
+                    </button>
+                  </>
+                )}
                 {lessonBreadcrumb.map((part, idx) => (
                   <span key={`${part}-${idx}`} className="inline-flex items-center gap-1">
-                    {idx > 0 && <ChevronRight className="h-3 w-3" />}
-                    <span className="max-w-[160px] truncate">{part}</span>
+                    <ChevronRight className="h-3 w-3" />
+                    {idx === 0 ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await flushSave();
+                          goToSubject(selectedSubjectId, 'manager');
+                        }}
+                        className="max-w-[140px] truncate hover:text-slate-700 cursor-pointer"
+                      >
+                        {part}
+                      </button>
+                    ) : (
+                      <span className="max-w-[140px] truncate">{part}</span>
+                    )}
                   </span>
                 ))}
-              </div>
+              </nav>
               <h1 className="max-w-[200px] truncate text-sm font-black text-slate-900 sm:max-w-[340px]">
                 {draft?.title || activeLesson?.title || 'Carregando lição...'}
               </h1>
@@ -912,21 +1025,41 @@ export function ContentBuilderPage() {
         <div className="flex min-w-0 items-center gap-3">
           <button
             type="button"
-            onClick={goToCatalog}
+            onClick={() =>
+              activeCourse ? goToCourse(activeCourse.id, 'disciplines') : goToCatalog()
+            }
             className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
           >
             <ArrowLeft className="h-4 w-4" />
-            <span className="hidden sm:inline">Meu Studio</span>
+            <span className="hidden sm:inline">{activeCourse ? 'Curso' : 'Meu Studio'}</span>
           </button>
 
           <div className="min-w-0">
             <nav
               aria-label="Breadcrumb"
-              className="flex items-center gap-1 text-[11px] font-semibold text-slate-400"
+              className="flex flex-wrap items-center gap-1 text-[11px] font-semibold text-slate-400"
             >
-              <span>{courseName || 'Disciplinas'}</span>
+              <button
+                type="button"
+                onClick={goToCatalog}
+                className="hover:text-slate-700 cursor-pointer"
+              >
+                Meu Studio
+              </button>
+              {activeCourse && (
+                <>
+                  <ChevronRight className="h-3 w-3" />
+                  <button
+                    type="button"
+                    onClick={() => goToCourse(activeCourse.id, 'disciplines')}
+                    className="max-w-[160px] truncate hover:text-slate-700 cursor-pointer"
+                  >
+                    {courseName}
+                  </button>
+                </>
+              )}
               <ChevronRight className="h-3 w-3" />
-              <span className="truncate font-bold text-slate-600">{tree?.code || 'Disciplina'}</span>
+              <span className="truncate font-bold text-slate-600">{tree?.title ?? 'Disciplina'}</span>
             </nav>
             <div className="flex items-center gap-2">
               <h1 className="max-w-[220px] truncate text-base font-black text-slate-900 sm:max-w-md">
