@@ -23,8 +23,9 @@ Data: 2026-11-29
     - `RichTextEditor.tsx`, `LessonEditorPane.tsx` e `MathText.tsx`: 3 modos de largura (`Confortável`, `Ampla`, `Foco`), menu `+ Bloco` via Radix `DropdownMenu` em portal (sem recorte), modais dedicados (Imagem com alt/legenda/tamanho, Vídeo, Áudio, Material, Link, KaTeX com preview em tempo real, Código com linguagem e botão copiar na visão do aluno), desfazer/refazer, mover/duplicar/excluir bloco atual, barra contextual de tabela e preview responsivo (Desktop / Tablet / Celular).
     - `SubjectManagerView.tsx`: numeração automática (`Módulo 01`, `001`, `002`...), métricas por módulo (publicadas, rascunhos, minutos, % completo), modal de escolha de duplicação de módulo e resumo prévio de publicação de módulo.
     - Qualidade verificada: `npm run typecheck`, `npm run lint`, `npm test` (**14/14 testes passando**) e `npm run build` PWA.
-  - **Infra / Docker**:
-    - Stack Docker Compose reconstruída (`backend`, `frontend`, `worker`, `postgres`, `redis`), `alembic upgrade head`, `seed-demo` executado e `infra/smoke_test.py` validado contra `http://127.0.0.1:3080`.
+  - **Infra / Docker & Persistência de Dados (`CONFIRMADO`)**:
+    - Stack Docker Compose reconstruída (`backend`, `frontend`, `worker`, `postgres`, `redis`) preservando o volume `postgres_data` e os dados criados pelo responsável no banco `duogooses`.
+    - **Regra obrigatória**: `pytest` roda exclusivamente contra o banco isolado `duogooses_test` (com trava anti-destruição em `backend/tests/conftest.py`); nunca executar `pytest`, `TRUNCATE` ou `docker compose down -v` contra `duogooses`.
     - Contas demo locais: `admin@duogooses.edu.br` (`AdminDemo123!`), `prof@duogooses.edu.br` (`ProfDemo123!`), `aluno@duogooses.edu.br` (`AlunoDemo123!`).
 
 ## Próximos Passos (PENDENTE)

@@ -157,6 +157,11 @@ Fora do primeiro MVP: marketplace público, ligas avançadas, aplicativo publica
   - Publicação e versionamento com pré-validação estruturada (`GET /api/v1/builder/lessons/<id>/validation`), histórico imutável de versões publicadas (`GET /api/v1/builder/lessons/<id>/versions`), publicação explícita de módulo com resumo prévio (`POST /api/v1/builder/modules/<id>/publish`) e pré-visualização responsiva do aluno (Desktop / Tablet / Celular) sem conceder XP.
   - Assistente de criação de conteúdo com IA mantido fora de escopo nesta rodada conforme instrução explícita.
   - Validado: Backend `ruff` + `pytest` (`23/23`), Frontend `tsc --noEmit` + `eslint` + Vitest (`14/14`) + `vite build` PWA, e stack Docker Compose + `infra/smoke_test.py`.
+- **Política obrigatória de preservação de dados locais (`CONFIRMADO`)**:
+  - Os dados criados pelo responsável no banco principal `duogooses` (volume Docker `postgres_data`) devem ser **sempre preservados** entre alterações, rebuilds e testes.
+  - **Nunca** executar `pytest`, `TRUNCATE`, `docker compose down -v` ou resets destrutivos contra o banco principal `duogooses`.
+  - A suíte `pytest` (`backend/tests/conftest.py`) usa exclusivamente um banco isolado (`duogooses_test`, criado automaticamente se ausente) e possui trava que recusa executar contra qualquer banco cujo nome não contenha `test`.
+  - Em atualizações, aplicar apenas migrations aditivas/reversíveis (`alembic upgrade head`) e `docker compose up -d --build` sem remover volumes.
 - **Pendência externa para deploy remoto**: credenciais/acesso do painel Dokploy e domínio de produção (`docker-compose.dokploy.yml` pronto para publicação imediata).
 
 ## 10. Como retomar em outra máquina
