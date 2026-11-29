@@ -346,10 +346,17 @@ export const api = {
       | 'lesson'
       | 'activity',
     id: string,
+    options?: { include_content?: boolean },
   ) =>
     apiFetch<Record<string, unknown>>('/builder/duplicate', {
       method: 'POST',
-      body: { entity_type: entityType, id },
+      body: {
+        entity_type: entityType,
+        id,
+        ...(options?.include_content !== undefined
+          ? { include_content: options.include_content }
+          : {}),
+      },
     }),
   builderExportSubject: (subjectId: string) =>
     apiFetch<Record<string, unknown>>(`/builder/subjects/${subjectId}/export`),

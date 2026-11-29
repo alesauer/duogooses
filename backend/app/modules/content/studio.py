@@ -875,31 +875,38 @@ def _clone_activity(act: Activity, lesson_id: uuid.UUID, position: int, ctx: Use
 
 
 def _clone_lesson(
-    lesson: Lesson, module_id: uuid.UUID, position: int, ctx: UserAccessContext, *, title: str
+    lesson: Lesson,
+    module_id: uuid.UUID,
+    position: int,
+    ctx: UserAccessContext,
+    *,
+    title: str,
+    include_content: bool = True,
 ) -> Lesson:
     clone = Lesson(
         module_id=module_id,
         title=title,
-        summary=lesson.summary,
-        objective=lesson.objective,
-        content_html=lesson.content_html,
+        summary=lesson.summary if include_content else "",
+        objective=lesson.objective if include_content else "",
+        content_html=lesson.content_html if include_content else "",
         estimated_minutes=lesson.estimated_minutes,
         difficulty=lesson.difficulty,
-        xp_reward=lesson.xp_reward,
+        xp_reward=lesson.xp_reward if include_content else None,
         availability=lesson.availability,
         available_from=lesson.available_from,
-        learning_objectives=list(lesson.learning_objectives or []),
+        learning_objectives=list(lesson.learning_objectives or []) if include_content else [],
         position=position,
         status="draft",
-        ai_generated=lesson.ai_generated,
+        ai_generated=lesson.ai_generated if include_content else False,
         created_by_id=ctx.user_id,
     )
     db.session.add(clone)
     db.session.flush()
-    for cid in lesson.competency_ids:
-        db.session.add(LessonCompetency(lesson_id=clone.id, competency_id=cid))
-    for idx, act in enumerate(sorted(lesson.activities, key=lambda a: a.position)):
-        _clone_activity(act, clone.id, idx, ctx)
+    if include_content:
+        for cid in lesson.competency_ids:
+            db.session.add(LessonCompetency(lesson_id=clone.id, competency_id=cid))
+        for idx, act in enumerate(sorted(lesson.activities, key=lambda a: a.position)):
+            _clone_activity(act, clone.id, idx, ctx)
     return clone
 
 
@@ -912,21 +919,22 @@ def _clone_module(
     position: int,
     ctx,
     title: str,
+    include_content: bool = True,
 ) -> Module:
     clone = Module(
         subject_id=subject_id,
         unit_id=unit_id,
         learning_path_id=path_id,
         title=title,
-        description=mod.description,
+        description=mod.description if include_content else "",
         position=position,
-        status=mod.status,
+        status="draft",
         created_by_id=ctx.user_id,
     )
     db.session.add(clone)
     db.session.flush()
     for idx, ls in enumerate(sorted(mod.lessons, key=lambda x: x.position)):
-        _clone_lesson(ls, clone.id, idx, ctx, title=ls.title)
+        _clone_lesson(ls, clone.id, idx, ctx, title=ls.title, include_content=include_content)
     return clone
 
 
@@ -985,7 +993,13 @@ def _clone_unit(unit: Unit, position: int, ctx, *, title: str) -> Unit:
     return clone
 
 
-def duplicate_any(entity_type: str, entity_id: uuid.UUID, ctx: UserAccessContext) -> dict[str, Any]:
+def duplicate_any(
+    entity_type: str,
+    entity_id: uuid.UUID,
+    ctx: UserAccessContext,
+    *,
+    include_content: bool = True,
+) -> dict[str, Any]:
     """Deep-duplicates course/subject/unit/learning_path/module/lesson/activity."""
     if entity_type == "degree_program":
         dp = db.session.get(DegreeProgram, entity_id)
@@ -1096,6 +1110,7 @@ def duplicate_any(entity_type: str, entity_id: uuid.UUID, ctx: UserAccessContext
             position=pos,
             ctx=ctx,
             title=_copy_title(mod.title, 180),
+            include_content=include_content,
         )
         new_id = clone.id
     elif entity_type == "lesson":

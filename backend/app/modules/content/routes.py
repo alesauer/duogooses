@@ -170,6 +170,7 @@ class DuplicatePayload(BaseModel):
         "degree_program", "subject", "unit", "learning_path", "module", "lesson", "activity"
     ]
     id: str
+    include_content: bool = True
 
 
 class EditorialNotePayload(BaseModel):
@@ -1228,7 +1229,12 @@ def builder_reorder():
 def builder_duplicate():
     ctx = get_current_access()
     payload = DuplicatePayload.model_validate(request.get_json(silent=True) or {})
-    result = duplicate_any(payload.entity_type, parse_uuid(payload.id, "id"), ctx)
+    result = duplicate_any(
+        payload.entity_type,
+        parse_uuid(payload.id, "id"),
+        ctx,
+        include_content=payload.include_content,
+    )
     return jsonify(result), 201
 
 

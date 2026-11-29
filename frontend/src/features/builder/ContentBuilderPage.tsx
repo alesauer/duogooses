@@ -460,12 +460,26 @@ export function ContentBuilderPage() {
     }
   };
 
-  const handleDuplicate = async (kind: 'unit' | 'module' | 'lesson', id: string) => {
+  const handleDuplicate = async (
+    kind: 'unit' | 'module' | 'lesson',
+    id: string,
+    options?: { includeContent?: boolean },
+  ) => {
     if (!tree) return;
     try {
-      await api.builderDuplicate(kind, id);
+      await api.builderDuplicate(
+        kind,
+        id,
+        options?.includeContent !== undefined
+          ? { include_content: options.includeContent }
+          : undefined,
+      );
       await loadTree(tree.id);
-      showToast('Elemento duplicado.');
+      showToast(
+        kind === 'module' && options?.includeContent === false
+          ? 'Estrutura do módulo duplicada.'
+          : 'Elemento duplicado.',
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Erro ao duplicar.', 'error');
     }
