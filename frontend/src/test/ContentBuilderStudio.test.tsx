@@ -488,4 +488,31 @@ describe('Studio Refinements (Counters, Numbering, Module Metrics & Informative 
     expect(latestHtml).toContain('<table');
     expect(await screen.findByText('+ Linha')).toBeInTheDocument();
   });
+
+  it('RichTextEditor HTML mode converts pasted HTML safely to visual blocks and strips scripts', async () => {
+    const user = userEvent.setup();
+    let latestHtml = '<p>Base</p>';
+    const onChange = vi.fn((html: string) => {
+      latestHtml = html;
+    });
+
+    render(<RichTextEditor value={latestHtml} onChange={onChange} />);
+
+    // Switch to HTML mode
+    await user.click(screen.getByRole('button', { name: /^HTML$/i }));
+    const textarea = screen.getByLabelText('Código HTML da lição');
+    fireEvent.change(textarea, {
+      target: {
+        value:
+          '<script>alert(1)</script><h2>Seção Convertida</h2><p>Parágrafo com <strong>destaque</strong></p><ul><li>Item A</li></ul>',
+      },
+    });
+
+    // Convert back to Visual
+    await user.click(screen.getByRole('button', { name: /Converter para Visual/i }));
+    expect(latestHtml).toContain('<h2>Seção Convertida</h2>');
+    expect(latestHtml).toContain('<strong>destaque</strong>');
+    expect(latestHtml).toContain('<li>');
+    expect(latestHtml).not.toContain('<script>');
+  });
 });

@@ -21,6 +21,8 @@ import {
   Columns3,
   Copy,
   CornerDownLeft,
+  Eye,
+  FileCode2,
   FileDown,
   Heading2,
   Heading3,
@@ -44,6 +46,7 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import { MathText } from '@/components/MathText';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 
@@ -61,7 +64,8 @@ type BlockDialogKind =
   | 'material'
   | 'link'
   | 'formula'
-  | 'code';
+  | 'code'
+  | 'html';
 
 const CODE_LANGUAGES = [
   { value: 'python', label: 'Python' },
@@ -81,7 +85,38 @@ function isSafeHttpUrl(url: string): boolean {
   return /^https?:\/\/.+/i.test(url.trim());
 }
 
+/** Extract body if full HTML doc was pasted and strip unsafe tags/attributes. */
+function sanitizeAndNormalizeHtml(raw: string): string {
+  let html = (raw || '').trim();
+  const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  if (bodyMatch) {
+    html = bodyMatch[1].trim();
+  }
+  return html
+    .replace(/<!DOCTYPE[^>]*>/gi, '')
+    .replace(/<\s*(script|style|iframe|object|embed|form|head|meta|link)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
+    .replace(/<\s*(script|style|iframe|object|embed|meta|link)\b[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript:/gi, '')
+    .replace(/data:\s*text\/html/gi, '')
+    .trim();
+}
+
+function formatHtmlForEditing(html: string): string {
+  if (!html) return '';
+  return html
+    .replace(
+      /(<\/(?:h[1-6]|p|ul|ol|li|blockquote|pre|table|thead|tbody|tr|div)>|<hr\s*\/?>)/gi,
+      '$1\n',
+    )
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorProps) {
+  const [viewMode, setViewMode] = useState<'visual' | 'html'>('visual');
+  const [rawHtml, setRawHtml] = useState('');
+  const [showHtmlPreview, setShowHtmlPreview] = useState(true);
   const [dialogKind, setDialogKind] = useState<BlockDialogKind>(null);
   const [formUrl, setFormUrl] = useState('');
   const [formTitle, setFormTitle] = useState('');
@@ -92,6 +127,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
   const [formFormulaDisplay, setFormFormulaDisplay] = useState<'block' | 'inline'>('block');
   const [formCodeLang, setFormCodeLang] = useState('python');
   const [formCodeBody, setFormCodeBody] = useState('');
+  const [formHtmlSnippet, setFormHtmlSnippet] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [, setEditorTick] = useState(0);
 
@@ -184,8 +220,59 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
     setFormFormulaDisplay('block');
     setFormCodeLang('python');
     setFormCodeBody('');
+    setFormHtmlSnippet('');
     // Open dialog on next tick so Radix DropdownMenu closes cleanly without fighting focus
     window.setTimeout(() => setDialogKind(kind), 0);
+  };
+
+  const switchToHtmlMode = () => {
+    setRawHtml(formatHtmlForEditing(editor.getHTML()));
+    setViewMode('html');
+  };
+
+  const applyRawHtmlToVisual = (switchBack = true) => {
+    const safe = sanitizeAndNormalizeHtml(rawHtml);
+    editor.commands.setContent(safe || '', false);
+    const normalized = editor.getHTML();
+    lastEmittedRef.current = normalized;
+    onChange(normalized);
+    if (switchBack) {
+      setViewMode('visual');
+      window.setTimeout(() => {
+        if (!editor.isDestroyed) editor.commands.focus('end');
+      }, 20);
+    }
+  };
+
+  const handleRawHtmlChange = (nextRaw: string) => {
+    setRawHtml(nextRaw);
+    const safe = sanitizeAndNormalizeHtml(nextRaw);
+    lastEmittedRef.current = safe;
+    onChange(safe);
+  };
+
+  const handleConvertHtmlSnippet = (mode: 'insert' | 'replace') => {
+    const safe = sanitizeAndNormalizeHtml(formHtmlSnippet);
+    if (!safe) {
+      setFormError('Cole ou digite um trecho de código HTML válido.');
+      return;
+    }
+    if (mode === 'replace') {
+      setDialogKind(null);
+      setFormError(null);
+      window.setTimeout(() => {
+        editor.commands.setContent(safe, false);
+        const normalized = editor.getHTML();
+        lastEmittedRef.current = normalized;
+        onChange(normalized);
+        setViewMode('visual');
+        editor.commands.focus('end');
+      }, 20);
+      return;
+    }
+    runAfterDialogClose(() => {
+      editor.chain().focus().insertContent(safe).run();
+    });
   };
 
   const closeDialog = () => {
@@ -756,6 +843,13 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
               >
                 <Minus className="h-3.5 w-3.5 text-slate-500" /> Divisor horizontal
               </DropdownMenu.Item>
+              <DropdownMenu.Separator className="my-1 h-px bg-slate-100" />
+              <DropdownMenu.Item
+                onSelect={() => openDialog('html')}
+                className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-[#2E7200] outline-none data-[highlighted]:bg-[#58CC02]/10 cursor-pointer"
+              >
+                <FileCode2 className="h-3.5 w-3.5 text-[#58CC02]" /> Colar / Converter HTML
+              </DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu.Portal>
         </DropdownMenu.Root>
@@ -822,13 +916,41 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
           </button>
         </div>
 
-        <span className="ml-auto hidden pr-2 text-[11px] font-bold text-slate-400 xl:inline">
-          KaTeX: $x^2$ ou $$...$$
-        </span>
+        {/* Visual vs HTML mode switcher */}
+        <div
+          className="ml-auto inline-flex items-center rounded-xl border border-slate-200 bg-white p-0.5"
+          role="group"
+          aria-label="Modo do editor"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              if (viewMode === 'html') applyRawHtmlToVisual(true);
+            }}
+            className={`inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[11px] font-extrabold transition cursor-pointer ${
+              viewMode === 'visual'
+                ? 'bg-[#58CC02] text-white shadow-2xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <Eye className="h-3 w-3" /> Visual
+          </button>
+          <button
+            type="button"
+            onClick={switchToHtmlMode}
+            className={`inline-flex h-7 items-center gap-1 rounded-lg px-2.5 text-[11px] font-extrabold transition cursor-pointer ${
+              viewMode === 'html'
+                ? 'bg-slate-900 text-white shadow-2xs'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            <FileCode2 className="h-3 w-3" /> HTML
+          </button>
+        </div>
       </div>
 
       {/* Contextual Code Block bar */}
-      {inCodeBlock && (
+      {viewMode === 'visual' && inCodeBlock && (
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-slate-200">
           <span className="inline-flex items-center gap-1 text-emerald-400">
             <Code2 className="h-3.5 w-3.5" /> Bloco de código:
@@ -863,7 +985,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
       )}
 
       {/* Contextual Table editing bar */}
-      {inTable && (
+      {viewMode === 'visual' && inTable && (
         <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-sky-50/70 px-3 py-1.5 text-[11px] font-bold text-sky-900">
           <span className="inline-flex items-center gap-1 text-sky-700">
             <Table2 className="h-3.5 w-3.5" /> Tabela:
@@ -911,22 +1033,82 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
         </div>
       )}
 
-      <div
-        className="min-h-[320px] cursor-text rounded-b-2xl"
-        onClick={(e) => {
-          if (e.target === e.currentTarget) {
-            editor.commands.focus('end');
-          }
-        }}
-      >
-        <EditorContent editor={editor} />
-      </div>
+      {viewMode === 'html' ? (
+        <div className="space-y-3 rounded-b-2xl bg-slate-950 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs font-bold text-slate-300">
+              Cole ou edite código HTML abaixo. Tags inseguras (como &lt;script&gt;) são removidas
+              automaticamente.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowHtmlPreview((v) => !v)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 text-xs font-bold text-slate-200 hover:bg-slate-700 cursor-pointer"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                {showHtmlPreview ? 'Ocultar prévia' : 'Mostrar prévia'}
+              </button>
+              <button
+                type="button"
+                onClick={() => applyRawHtmlToVisual(true)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#58CC02] px-3.5 text-xs font-extrabold text-white hover:bg-[#4cb402] cursor-pointer"
+              >
+                Converter para Visual
+              </button>
+            </div>
+          </div>
+
+          <div
+            className={`grid gap-3 ${showHtmlPreview ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}
+          >
+            <textarea
+              aria-label="Código HTML da lição"
+              rows={14}
+              value={rawHtml}
+              onChange={(e) => handleRawHtmlChange(e.target.value)}
+              placeholder="<h2>Título da seção</h2>&#10;<p>Escreva seu parágrafo com <strong>negrito</strong> e <em>itálico</em>.</p>&#10;<ul>&#10;  <li>Primeiro item</li>&#10;  <li>Segundo item</li>&#10;</ul>"
+              className="min-h-[300px] w-full rounded-xl border border-slate-700 bg-slate-900 p-3.5 font-mono text-xs leading-relaxed text-emerald-100 placeholder:text-slate-500 focus:border-[#58CC02] focus:outline-none"
+              spellCheck={false}
+            />
+            {showHtmlPreview && (
+              <div className="min-h-[300px] max-h-[420px] overflow-y-auto rounded-xl border border-slate-700 bg-white p-4">
+                <p className="mb-2 border-b border-slate-100 pb-1.5 text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  Pré-visualização convertida em tempo real
+                </p>
+                {sanitizeAndNormalizeHtml(rawHtml) ? (
+                  <MathText text={sanitizeAndNormalizeHtml(rawHtml)} asHtml />
+                ) : (
+                  <p className="text-xs font-semibold text-slate-400">
+                    Cole código HTML ao lado para visualizar o resultado convertido aqui.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div
+          className="min-h-[320px] cursor-text rounded-b-2xl"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              editor.commands.focus('end');
+            }
+          }}
+        >
+          <EditorContent editor={editor} />
+        </div>
+      )}
 
       {/* Block Insert Modal (replaces window.prompt) */}
       <Dialog.Root open={dialogKind !== null} onOpenChange={(o) => !o && closeDialog()}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[94vw] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+          <Dialog.Content
+            className={`fixed left-1/2 top-1/2 z-50 max-h-[90vh] w-[94vw] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl ${
+              dialogKind === 'html' ? 'max-w-2xl' : 'max-w-lg'
+            }`}
+          >
             <div className="flex items-center justify-between gap-2">
               <Dialog.Title className="text-base font-black text-slate-900">
                 {dialogKind === 'image' && 'Inserir imagem'}
@@ -936,6 +1118,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
                 {dialogKind === 'link' && 'Inserir link externo'}
                 {dialogKind === 'formula' && 'Inserir fórmula matemática (KaTeX)'}
                 {dialogKind === 'code' && 'Inserir bloco de código'}
+                {dialogKind === 'html' && 'Colar e converter código HTML'}
               </Dialog.Title>
               <button
                 type="button"
@@ -1143,19 +1326,71 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
                 </>
               )}
 
+              {dialogKind === 'html' && (
+                <>
+                  <label className="block space-y-1">
+                    <span className="text-xs font-extrabold uppercase text-slate-600">
+                      Cole seu código HTML
+                    </span>
+                    <textarea
+                      rows={7}
+                      value={formHtmlSnippet}
+                      onChange={(e) => setFormHtmlSnippet(e.target.value)}
+                      placeholder="<h2>Conceito Principal</h2>&#10;<p>Texto explicativo com <strong>destaque</strong>.</p>&#10;<ul><li>Ponto 1</li><li>Ponto 2</li></ul>"
+                      className="w-full rounded-2xl border-2 border-slate-200 bg-slate-900 px-3.5 py-2.5 font-mono text-xs text-emerald-100 placeholder:text-slate-500 focus:border-[#58CC02] focus:outline-none"
+                      spellCheck={false}
+                      autoFocus
+                    />
+                  </label>
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                    <p className="mb-2 text-[11px] font-extrabold uppercase text-slate-400">
+                      Pré-visualização convertida
+                    </p>
+                    <div className="max-h-48 overflow-y-auto rounded-xl bg-white p-3">
+                      {sanitizeAndNormalizeHtml(formHtmlSnippet) ? (
+                        <MathText text={sanitizeAndNormalizeHtml(formHtmlSnippet)} asHtml />
+                      ) : (
+                        <p className="text-xs font-semibold text-slate-400">
+                          A pré-visualização aparecerá aqui assim que você colar o HTML.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+
               {formError && (
                 <p role="alert" className="text-xs font-bold text-rose-600">
                   {formError}
                 </p>
               )}
 
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
                 <Button variant="outline" size="sm" onClick={closeDialog}>
                   Cancelar
                 </Button>
-                <Button variant="brand" size="sm" onClick={submitDialog}>
-                  Inserir bloco
-                </Button>
+                {dialogKind === 'html' ? (
+                  <>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => handleConvertHtmlSnippet('replace')}
+                    >
+                      Substituir conteúdo todo
+                    </Button>
+                    <Button
+                      variant="brand"
+                      size="sm"
+                      onClick={() => handleConvertHtmlSnippet('insert')}
+                    >
+                      Converter e inserir no cursor
+                    </Button>
+                  </>
+                ) : (
+                  <Button variant="brand" size="sm" onClick={submitDialog}>
+                    Inserir bloco
+                  </Button>
+                )}
               </div>
             </div>
           </Dialog.Content>
