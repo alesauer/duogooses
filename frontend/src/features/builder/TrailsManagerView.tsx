@@ -16,15 +16,20 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
+  Archive,
   BookOpen,
+  Calendar,
   Check,
+  Clock,
   Copy,
+  Eye,
   FileText,
   GripVertical,
   Plus,
   Route,
   Save,
   Search,
+  Send,
   Trash2,
   X,
 } from 'lucide-react';
@@ -116,8 +121,9 @@ function SortableTrailItemRow({
             {item.status !== 'published' && <Badge tone="neutral">Rascunho</Badge>}
           </div>
           <p className="mt-0.5 truncate text-[11px] font-semibold text-slate-400">
+            {item.subject_title ? `${item.subject_title} › ` : ''}
             {isModule
-              ? `${item.unit_title ? `${item.unit_title} • ` : ''}${item.lesson_count ?? 0} lições (${item.published_lesson_count ?? 0} publicadas)`
+              ? `${item.unit_title ? `${item.unit_title} • ` : ''}${item.lesson_count ?? 0} lições (${item.published_lesson_count ?? 0} publicadas) • ${item.estimated_minutes ?? 0} min`
               : `${item.unit_title ? `${item.unit_title} › ` : ''}${item.module_title ?? 'Módulo'} • ${item.estimated_minutes ?? 5} min`}
           </p>
         </div>
@@ -164,6 +170,7 @@ export function TrailsManagerView({
   const [newAudience, setNewAudience] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState('');
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
@@ -483,10 +490,25 @@ export function TrailsManagerView({
                     {t.description && (
                       <p className="mt-1 line-clamp-2 text-xs text-slate-500">{t.description}</p>
                     )}
-                    <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px] font-semibold text-slate-400">
-                      <span>{t.item_count} itens</span>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-semibold text-slate-500">
+                      <span>{t.subject_count ?? 0} disc.</span>
                       <span>•</span>
+                      <span>{t.module_count ?? 0} mód.</span>
+                      <span>•</span>
+                      <span>{t.lesson_count ?? 0} liç.</span>
+                      <span>•</span>
+                      <span className="inline-flex items-center gap-0.5">
+                        <Clock className="h-3 w-3" /> {t.estimated_minutes ?? 0}m
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between text-[10px] font-semibold text-slate-400">
                       <span>{DIFF_LABELS[t.difficulty] ?? t.difficulty}</span>
+                      {t.updated_at && (
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="h-3 w-3" />
+                          {new Date(t.updated_at).toLocaleDateString('pt-BR')}
+                        </span>
+                      )}
                     </div>
                   </button>
                 );
@@ -495,7 +517,76 @@ export function TrailsManagerView({
 
             {/* Active Trail Editor */}
             {activeTrail && (
-              <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+              <div className="space-y-4">
+                {/* Trail KPI strip + quick actions */}
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-2xs">
+                  <div className="flex flex-wrap items-center gap-3 text-xs font-bold text-slate-600">
+                    <span className="rounded-lg bg-slate-100 px-2.5 py-1">
+                      {activeTrail.subject_count ?? 0} disciplina
+                      {(activeTrail.subject_count ?? 0) === 1 ? '' : 's'}
+                    </span>
+                    <span className="rounded-lg bg-slate-100 px-2.5 py-1">
+                      {activeTrail.module_count ?? 0} módulo
+                      {(activeTrail.module_count ?? 0) === 1 ? '' : 's'}
+                    </span>
+                    <span className="rounded-lg bg-slate-100 px-2.5 py-1">
+                      {activeTrail.lesson_count ?? 0} liç
+                      {(activeTrail.lesson_count ?? 0) === 1 ? 'ão' : 'ões'}
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1">
+                      <Clock className="h-3.5 w-3.5" /> {activeTrail.estimated_minutes ?? 0} min
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewOpen(true)}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Eye className="h-3.5 w-3.5" /> Visualizar
+                    </button>
+                    {canPublish && activeTrail.status !== 'archived' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const updated = await api.builderUpdateTrail(activeTrail.id, {
+                            status: 'archived',
+                          });
+                          setActiveTrail(updated);
+                          setStatus('archived');
+                          setTrails((prev) =>
+                            prev.map((x) => (x.id === updated.id ? { ...x, status: 'archived' } : x)),
+                          );
+                          onNotify('Trilha arquivada.');
+                        }}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        <Archive className="h-3.5 w-3.5" /> Arquivar
+                      </button>
+                    )}
+                    {canPublish && activeTrail.status !== 'published' && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const updated = await api.builderUpdateTrail(activeTrail.id, {
+                            status: 'published',
+                          });
+                          setActiveTrail(updated);
+                          setStatus('published');
+                          setTrails((prev) =>
+                            prev.map((x) => (x.id === updated.id ? { ...x, status: 'published' } : x)),
+                          );
+                          onNotify('Trilha publicada para os alunos!');
+                        }}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[#58CC02] px-3 text-xs font-extrabold text-white hover:bg-[#4cb402] cursor-pointer"
+                      >
+                        <Send className="h-3.5 w-3.5" /> Publicar
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                 {/* Metadata form */}
                 <Card className="space-y-4">
                   <div className="flex items-center justify-between">
@@ -655,10 +746,66 @@ export function TrailsManagerView({
                   )}
                 </Card>
               </div>
+              </div>
             )}
           </div>
         )}
       </div>
+
+      {/* TRAIL STUDENT PREVIEW MODAL */}
+      <Dialog.Root open={previewOpen} onOpenChange={setPreviewOpen}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[85vh] w-[94vw] max-w-xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div>
+                <Dialog.Title className="text-base font-black text-slate-900">
+                  Prévia da Trilha: {activeTrail?.title}
+                </Dialog.Title>
+                <p className="text-xs text-slate-500">
+                  Apenas conteúdos publicados ficam visíveis aos alunos.
+                </p>
+              </div>
+              <Dialog.Close className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100">
+                <X className="h-4 w-4" />
+              </Dialog.Close>
+            </div>
+            <div className="mt-4 space-y-2.5">
+              {(activeTrail?.items ?? []).length === 0 ? (
+                <p className="py-8 text-center text-xs text-slate-500">
+                  Nenhum conteúdo adicionado a esta trilha.
+                </p>
+              ) : (
+                (activeTrail?.items ?? []).map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className={`flex items-center justify-between rounded-xl border p-3 ${
+                      item.status === 'published'
+                        ? 'border-emerald-200 bg-emerald-50/40'
+                        : 'border-dashed border-slate-200 bg-slate-50 opacity-70'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold text-slate-900">
+                        {idx + 1}. {item.title}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {item.subject_title ? `${item.subject_title} • ` : ''}
+                        {item.item_type === 'module'
+                          ? `Módulo (${item.published_lesson_count ?? 0}/${item.lesson_count ?? 0} lições publicadas)`
+                          : `Lição • ${item.estimated_minutes ?? 5} min`}
+                      </p>
+                    </div>
+                    <Badge tone={item.status === 'published' ? 'brand' : 'neutral'}>
+                      {item.status === 'published' ? 'Visível ao aluno' : 'Oculto (rascunho)'}
+                    </Badge>
+                  </div>
+                ))
+              )}
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
 
       {/* CREATE TRAIL MODAL */}
       <Dialog.Root open={createOpen} onOpenChange={setCreateOpen}>

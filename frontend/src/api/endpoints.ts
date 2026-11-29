@@ -253,6 +253,11 @@ export const api = {
     apiFetch<{ lesson_id: string; trails: Array<{ id: string; title: string; status: string }> }>(
       `/builder/lessons/${lessonId}/references`,
     ),
+  builderGetSubjectReferencedTrails: (subjectId: string) =>
+    apiFetch<{
+      subject_id: string;
+      items: import('@/features/builder/studioTypes').StudioTrailSummary[];
+    }>(`/builder/subjects/${subjectId}/referenced-trails`),
   listStudentTrails: (subjectId?: string) =>
     apiFetch<{ items: import('@/api/types').StudentTrailSummary[] }>(
       `/trails${subjectId ? `?subject_id=${encodeURIComponent(subjectId)}` : ''}`,

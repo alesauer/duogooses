@@ -75,23 +75,27 @@ export function CoursesCatalogView({
       .catch(() => setOrgs([]));
   }, []);
 
+  // Consistent, mutually exclusive status counters: Todos === Publicados + Rascunhos + Arquivados
   const counts = useMemo(() => {
     const all = catalog.degree_programs;
-    return {
-      all: all.filter((c) => c.status !== 'archived').length,
-      published: all.filter((c) => c.status === 'published').length,
-      draft: all.filter((c) => c.status === 'draft').length,
-      archived: all.filter((c) => c.status === 'archived').length,
-    };
+    let published = 0;
+    let draft = 0;
+    let archived = 0;
+    for (const c of all) {
+      if (c.status === 'published') published += 1;
+      else if (c.status === 'archived') archived += 1;
+      else draft += 1;
+    }
+    return { all: all.length, published, draft, archived };
   }, [catalog.degree_programs]);
 
   const filteredCourses = useMemo(() => {
     const q = query.trim().toLowerCase();
     return catalog.degree_programs.filter((c) => {
       if (statusFilter === 'published' && c.status !== 'published') return false;
-      if (statusFilter === 'draft' && c.status !== 'draft') return false;
+      if (statusFilter === 'draft' && (c.status === 'published' || c.status === 'archived'))
+        return false;
       if (statusFilter === 'archived' && c.status !== 'archived') return false;
-      if (statusFilter === 'all' && c.status === 'archived') return false;
       if (q && !`${c.title} ${c.code} ${c.description}`.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -426,6 +430,31 @@ export function CoursesCatalogView({
                         <p className="text-[11px] font-semibold text-slate-500">Lições</p>
                       </div>
                     </div>
+
+                    {/* Independent status of disciplines inside the course */}
+                    {(course.subject_count ?? 0) > 0 && (
+                      <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                        <span className="text-slate-400">Disciplinas:</span>
+                        {(course.published_subject_count ?? 0) > 0 && (
+                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-700">
+                            {course.published_subject_count} publicada
+                            {(course.published_subject_count ?? 0) > 1 ? 's' : ''}
+                          </span>
+                        )}
+                        {(course.draft_subject_count ?? 0) > 0 && (
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-slate-600">
+                            {course.draft_subject_count} rascunho
+                            {(course.draft_subject_count ?? 0) > 1 ? 's' : ''}
+                          </span>
+                        )}
+                        {(course.archived_subject_count ?? 0) > 0 && (
+                          <span className="rounded-full bg-rose-50 px-2 py-0.5 text-rose-600">
+                            {course.archived_subject_count} arquivada
+                            {(course.archived_subject_count ?? 0) > 1 ? 's' : ''}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     <div className="mt-3 flex items-center justify-between text-[11px] font-semibold text-slate-400">
                       <span className="inline-flex items-center gap-1">

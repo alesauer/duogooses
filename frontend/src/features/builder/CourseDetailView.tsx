@@ -142,14 +142,25 @@ export function CourseDetailView({
       .catch(() => setOrgs([]));
   }, []);
 
+  const subjectCounts = useMemo(() => {
+    let published = 0;
+    let draft = 0;
+    let archived = 0;
+    for (const s of subjects) {
+      if (s.status === 'published') published += 1;
+      else if (s.status === 'archived') archived += 1;
+      else draft += 1;
+    }
+    return { all: subjects.length, published, draft, archived };
+  }, [subjects]);
+
   const filteredSubjects = useMemo(() => {
     const q = search.trim().toLowerCase();
     return subjects.filter((s) => {
       if (statusFilter === 'published' && s.status !== 'published') return false;
-      if (statusFilter === 'draft' && !['draft', 'in_review', 'approved'].includes(s.status))
+      if (statusFilter === 'draft' && (s.status === 'published' || s.status === 'archived'))
         return false;
       if (statusFilter === 'archived' && s.status !== 'archived') return false;
-      if (statusFilter === 'all' && s.status === 'archived') return false;
       if (q && !`${s.title} ${s.code} ${s.description}`.toLowerCase().includes(q)) return false;
       return true;
     });
@@ -610,10 +621,10 @@ export function CourseDetailView({
                 <div className="flex flex-wrap items-center gap-1.5">
                   {(
                     [
-                      { id: 'all', label: 'Todas' },
-                      { id: 'published', label: 'Publicadas' },
-                      { id: 'draft', label: 'Rascunhos' },
-                      { id: 'archived', label: 'Arquivadas' },
+                      { id: 'all', label: `Todas (${subjectCounts.all})` },
+                      { id: 'published', label: `Publicadas (${subjectCounts.published})` },
+                      { id: 'draft', label: `Rascunhos (${subjectCounts.draft})` },
+                      { id: 'archived', label: `Arquivadas (${subjectCounts.archived})` },
                     ] as Array<{ id: SubjectStatusFilter; label: string }>
                   ).map((f) => (
                     <button

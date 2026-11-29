@@ -32,7 +32,7 @@ import { CoursesCatalogView } from './CoursesCatalogView';
 import { LessonEditorPane, type LessonDraft } from './LessonEditorPane';
 import { PropertiesPanel } from './PropertiesPanel';
 import { SubjectManagerView } from './SubjectManagerView';
-import { TrailsManagerView } from './TrailsManagerView';
+import { SubjectTrailsInfoView } from './SubjectTrailsInfoView';
 import type {
   LessonTab,
   StudioCatalog,
@@ -1169,7 +1169,14 @@ export function ContentBuilderPage() {
           <div className="h-64 animate-pulse rounded-2xl bg-slate-200" />
         </div>
       ) : viewParam === 'trails' ? (
-        <TrailsManagerView tree={tree} canPublish={canPublish} onNotify={showToast} />
+        <SubjectTrailsInfoView
+          subjectId={tree.id}
+          subjectTitle={tree.title}
+          courseName={courseName}
+          onGoToCourseTrails={
+            activeCourse ? () => goToCourse(activeCourse.id, 'trails') : undefined
+          }
+        />
       ) : (
         <SubjectManagerView
           tree={tree}

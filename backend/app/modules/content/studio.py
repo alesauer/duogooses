@@ -297,12 +297,13 @@ def studio_catalog():
             if did is not None:
                 degree_direct_trails[did] = int(total)
 
-    # Roll up course-level counters from subjects
+    # Roll up course-level counters from subjects (mutually exclusive status buckets)
     degree_agg: dict[uuid.UUID, dict[str, int]] = {
         d.id: {
             "subject_count": 0,
             "published_subject_count": 0,
             "draft_subject_count": 0,
+            "archived_subject_count": 0,
             "module_count": 0,
             "lesson_count": 0,
             "published_lesson_count": 0,
@@ -317,13 +318,16 @@ def studio_catalog():
             agg["subject_count"] += 1
             if s.status == "published":
                 agg["published_subject_count"] += 1
-            elif s.status != "archived":
+            elif s.status == "archived":
+                agg["archived_subject_count"] += 1
+            else:
                 agg["draft_subject_count"] += 1
-            agg["module_count"] += module_rows.get(s.id, 0)
-            agg["lesson_count"] += lesson_rows.get(s.id, (0, 0))[0]
-            agg["published_lesson_count"] += lesson_rows.get(s.id, (0, 0))[1]
-            agg["trail_count"] += trail_rows.get(s.id, 0)
-            agg["student_count"] += student_rows.get(s.id, 0)
+            if s.status != "archived":
+                agg["module_count"] += module_rows.get(s.id, 0)
+                agg["lesson_count"] += lesson_rows.get(s.id, (0, 0))[0]
+                agg["published_lesson_count"] += lesson_rows.get(s.id, (0, 0))[1]
+                agg["trail_count"] += trail_rows.get(s.id, 0)
+                agg["student_count"] += student_rows.get(s.id, 0)
 
     from app.modules.content.service import serialize_subject_summary
 
@@ -1189,10 +1193,14 @@ class TrailItemsReorder(BaseModel):
 def _serialize_trail_item(item: LearningPathItem) -> dict[str, Any]:
     if item.item_type == "module" and item.module is not None:
         unit_title = item.module.unit.title if item.module.unit else None
+        subj_title = item.module.subject.title if item.module.subject else None
+        est_mins = sum(ls.estimated_minutes for ls in item.module.lessons)
         return {
             "id": str(item.id),
             "item_type": "module",
             "target_id": str(item.module.id),
+            "subject_id": str(item.module.subject_id),
+            "subject_title": subj_title,
             "title": item.module.title,
             "description": item.module.description,
             "status": item.module.status,
@@ -1202,18 +1210,19 @@ def _serialize_trail_item(item: LearningPathItem) -> dict[str, Any]:
             "published_lesson_count": sum(
                 1 for ls in item.module.lessons if ls.status == "published"
             ),
+            "estimated_minutes": est_mins,
         }
     if item.item_type == "lesson" and item.lesson is not None:
-        mod_title = item.lesson.module.title if item.lesson.module else None
-        unit_title = (
-            item.lesson.module.unit.title
-            if (item.lesson.module and item.lesson.module.unit)
-            else None
-        )
+        mod = item.lesson.module
+        mod_title = mod.title if mod else None
+        unit_title = mod.unit.title if (mod and mod.unit) else None
+        subj_title = mod.subject.title if (mod and mod.subject) else None
         return {
             "id": str(item.id),
             "item_type": "lesson",
             "target_id": str(item.lesson.id),
+            "subject_id": str(mod.subject_id) if mod else None,
+            "subject_title": subj_title,
             "title": item.lesson.title,
             "description": item.lesson.summary,
             "status": item.lesson.status,
@@ -1236,11 +1245,22 @@ def _serialize_trail_item(item: LearningPathItem) -> dict[str, Any]:
 
 def _serialize_trail(lp: LearningPath, *, include_items: bool = False) -> dict[str, Any]:
     total_lessons = 0
+    total_minutes = 0
+    subject_ids_seen: set[uuid.UUID] = set()
+    module_ids_seen: set[uuid.UUID] = set()
+
     for item in lp.items:
         if item.item_type == "module" and item.module is not None:
+            module_ids_seen.add(item.module.id)
+            subject_ids_seen.add(item.module.subject_id)
             total_lessons += len(item.module.lessons)
+            total_minutes += sum(ls.estimated_minutes for ls in item.module.lessons)
         elif item.item_type == "lesson" and item.lesson is not None:
             total_lessons += 1
+            total_minutes += item.lesson.estimated_minutes
+            module_ids_seen.add(item.lesson.module_id)
+            if item.lesson.module is not None:
+                subject_ids_seen.add(item.lesson.module.subject_id)
 
     data: dict[str, Any] = {
         "id": str(lp.id),
@@ -1255,7 +1275,10 @@ def _serialize_trail(lp: LearningPath, *, include_items: bool = False) -> dict[s
         "status": lp.status,
         "position": lp.position,
         "item_count": len(lp.items),
+        "subject_count": len(subject_ids_seen),
+        "module_count": len(module_ids_seen),
         "lesson_count": total_lessons,
+        "estimated_minutes": total_minutes,
         "created_at": isoformat_utc(lp.created_at),
         "updated_at": isoformat_utc(lp.updated_at),
     }
@@ -1277,12 +1300,19 @@ def _load_trail_with_items(trail_id: uuid.UUID) -> LearningPath | None:
             .selectinload(LearningPathItem.module)
             .selectinload(Module.unit),
             selectinload(LearningPath.items)
+            .selectinload(LearningPathItem.module)
+            .selectinload(Module.subject),
+            selectinload(LearningPath.items)
             .selectinload(LearningPathItem.lesson)
             .selectinload(Lesson.activities),
             selectinload(LearningPath.items)
             .selectinload(LearningPathItem.lesson)
             .selectinload(Lesson.module)
             .selectinload(Module.unit),
+            selectinload(LearningPath.items)
+            .selectinload(LearningPathItem.lesson)
+            .selectinload(Lesson.module)
+            .selectinload(Module.subject),
         )
         .where(LearningPath.id == trail_id)
     )
@@ -1301,7 +1331,9 @@ def studio_trails():
                 selectinload(LearningPath.items)
                 .selectinload(LearningPathItem.module)
                 .selectinload(Module.lessons),
-                selectinload(LearningPath.items).selectinload(LearningPathItem.lesson),
+                selectinload(LearningPath.items)
+                .selectinload(LearningPathItem.lesson)
+                .selectinload(Lesson.module),
             )
             .outerjoin(Subject, Subject.id == LearningPath.subject_id)
         )
@@ -1585,6 +1617,45 @@ def studio_trail_reorder_items(trail_id: str):
     db.session.commit()
     fresh = _load_trail_with_items(tid) or lp
     return jsonify(_serialize_trail(fresh, include_items=True)), 200
+
+
+@studio_blp.route("/subjects/<subject_id>/referenced-trails", methods=["GET"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def studio_subject_referenced_trails(subject_id: str):
+    """Informative read-only list of course trails referencing any module/lesson of this subject."""
+    ctx = get_current_access()
+    sid = parse_uuid(subject_id, "subject_id")
+    _, org_id = resolve_subject_org_id(sid)
+    ensure_author_for_org(ctx, org_id)
+
+    mod_ids = list(db.session.scalars(select(Module.id).where(Module.subject_id == sid)).all())
+    les_ids = (
+        list(db.session.scalars(select(Lesson.id).where(Lesson.module_id.in_(mod_ids))).all())
+        if mod_ids
+        else []
+    )
+    filters = [LearningPath.subject_id == sid]
+    if mod_ids:
+        filters.append(LearningPathItem.module_id.in_(mod_ids))
+    if les_ids:
+        filters.append(LearningPathItem.lesson_id.in_(les_ids))
+
+    trails = db.session.scalars(
+        select(LearningPath)
+        .options(
+            selectinload(LearningPath.items)
+            .selectinload(LearningPathItem.module)
+            .selectinload(Module.lessons),
+            selectinload(LearningPath.items)
+            .selectinload(LearningPathItem.lesson)
+            .selectinload(Lesson.module),
+        )
+        .outerjoin(LearningPathItem, LearningPathItem.learning_path_id == LearningPath.id)
+        .where(or_(*filters))
+        .distinct()
+        .order_by(LearningPath.position.asc(), LearningPath.title.asc())
+    ).all()
+    return jsonify({"subject_id": str(sid), "items": [_serialize_trail(t) for t in trails]}), 200
 
 
 @studio_blp.route("/lessons/<lesson_id>/references", methods=["GET"])

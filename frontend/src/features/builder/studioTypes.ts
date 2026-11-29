@@ -20,6 +20,7 @@ export interface DegreeProgram {
   subject_count?: number;
   published_subject_count?: number;
   draft_subject_count?: number;
+  archived_subject_count?: number;
   module_count?: number;
   lesson_count?: number;
   published_lesson_count?: number;
@@ -130,6 +131,8 @@ export interface StudioTrailItem {
   id: string;
   item_type: 'module' | 'lesson';
   target_id: string;
+  subject_id?: string | null;
+  subject_title?: string | null;
   title: string;
   description: string;
   status: string;
@@ -155,7 +158,10 @@ export interface StudioTrailSummary {
   status: EditorialStatus;
   position: number;
   item_count: number;
+  subject_count?: number;
+  module_count?: number;
   lesson_count?: number;
+  estimated_minutes?: number;
   created_at?: string;
   updated_at?: string;
 }
