@@ -1,0 +1,230 @@
+import { apiFetch } from './client';
+import type {
+  AchievementItem,
+  AIExplanationResponse,
+  AnalyticsOverview,
+  AttemptResponse,
+  AuthorActivity,
+  AuthorLesson,
+  AuthResponse,
+  ClassRoom,
+  CompleteSessionResponse,
+  DueReviewItem,
+  GamificationProfile,
+  MasteryItem,
+  OfflineLessonBundle,
+  Organization,
+  ProgressOverview,
+  StartSessionResponse,
+  StudentLessonNode,
+  StudentLessonPayload,
+  SubjectSummary,
+  SubjectTree,
+  SyncBatchResponse,
+  UserPreferences,
+  UserProfile,
+} from './types';
+
+export const api = {
+  // Auth
+  register: (body: { email: string; password: string; full_name: string; timezone?: string }) =>
+    apiFetch<AuthResponse>('/auth/register', { method: 'POST', body, skipAuth: true }),
+  login: (body: { email: string; password: string }) =>
+    apiFetch<AuthResponse>('/auth/login', { method: 'POST', body, skipAuth: true }),
+  refresh: () => apiFetch<AuthResponse>('/auth/refresh', { method: 'POST', body: {}, skipAuth: true }),
+  logout: () => apiFetch<{ message: string }>('/auth/logout', { method: 'POST', body: {} }),
+  forgotPassword: (email: string) =>
+    apiFetch<{ message: string }>('/auth/password/forgot', {
+      method: 'POST',
+      body: { email },
+      skipAuth: true,
+    }),
+
+  // User & LGPD
+  getMe: () => apiFetch<UserProfile>('/users/me'),
+  updateMe: (body: { full_name?: string; timezone?: string; daily_goal_xp?: number }) =>
+    apiFetch<UserProfile>('/users/me', { method: 'PATCH', body }),
+  updatePreferences: (body: Partial<UserPreferences>) =>
+    apiFetch<{ preferences: UserPreferences }>('/users/me/preferences', { method: 'PATCH', body }),
+  exportMyData: () => apiFetch<Record<string, unknown>>('/users/me/export'),
+  deleteMyAccount: () => apiFetch<{ message: string }>('/users/me', { method: 'DELETE' }),
+
+  // Student Catalog & Learning Engine
+  listSubjects: () => apiFetch<{ items: SubjectSummary[] }>('/subjects?per_page=50'),
+  getSubjectTree: (subjectId: string) => apiFetch<SubjectTree<StudentLessonNode>>(`/subjects/${subjectId}`),
+  getLesson: (lessonId: string, preview = false) =>
+    apiFetch<StudentLessonPayload>(`/lessons/${lessonId}${preview ? '?preview=true' : ''}`),
+  startLessonSession: (lessonId: string, forceNew = false) =>
+    apiFetch<StartSessionResponse>('/lesson-sessions', {
+      method: 'POST',
+      body: { lesson_id: lessonId, force_new: forceNew },
+    }),
+  submitAttempt: (body: {
+    activity_version_id: string;
+    lesson_session_id?: string;
+    submitted_answer: Record<string, unknown>;
+    client_event_id?: string;
+    response_time_ms?: number;
+  }) => apiFetch<AttemptResponse>('/attempts', { method: 'POST', body }),
+  completeLessonSession: (sessionId: string) =>
+    apiFetch<CompleteSessionResponse>(`/lesson-sessions/${sessionId}/complete`, { method: 'POST' }),
+  getMyProgress: () => apiFetch<ProgressOverview>('/progress/me'),
+
+  // Gamification & Adaptive
+  getMyGamification: () => apiFetch<GamificationProfile>('/gamification/me'),
+  getMyAchievements: () => apiFetch<{ items: AchievementItem[] }>('/users/me/achievements'),
+  getMyMastery: () => apiFetch<{ items: MasteryItem[] }>('/mastery/me'),
+  getDueReviews: () => apiFetch<{ count: number; items: DueReviewItem[] }>('/reviews/due'),
+  submitReview: (body: {
+    review_item_id: string;
+    submitted_answer: Record<string, unknown>;
+    client_event_id?: string;
+  }) => apiFetch<AttemptResponse>('/reviews/submit', { method: 'POST', body }),
+
+  // Offline Sync
+  downloadOfflineBundle: (lessonId: string) =>
+    apiFetch<OfflineLessonBundle>(`/lessons/${lessonId}/offline-bundle`),
+  syncOfflineBatch: (
+    events: Array<{
+      client_event_id: string;
+      event_type: 'attempt' | 'complete_session';
+      activity_version_id?: string;
+      lesson_session_id?: string;
+      submitted_answer?: Record<string, unknown>;
+      response_time_ms: number;
+    }>,
+  ) => apiFetch<SyncBatchResponse>('/sync/batch', { method: 'POST', body: { events } }),
+
+  // AI Tutor & Author Assistant
+  explainErrorWithAI: (attemptId: string, studentQuestion = '') =>
+    apiFetch<AIExplanationResponse>('/ai/explain-error', {
+      method: 'POST',
+      body: { attempt_id: attemptId, student_question: studentQuestion },
+    }),
+  suggestActivitiesWithAI: (body: {
+    lesson_id: string;
+    topic: string;
+    activity_type: 'multiple_choice' | 'true_false' | 'flashcard';
+    count: number;
+    save_as_drafts: boolean;
+  }) =>
+    apiFetch<{
+      provider_mode: string;
+      model: string;
+      requires_editorial_review: boolean;
+      suggestions: Array<Record<string, unknown>>;
+      saved_drafts: AuthorActivity[];
+    }>('/ai/suggest-activities', { method: 'POST', body }),
+
+  // Content Builder (Admin / Teacher)
+  builderListSubjects: () => apiFetch<{ items: SubjectSummary[] }>('/builder/subjects?per_page=100'),
+  builderCreateSubject: (body: {
+    title: string;
+    code?: string;
+    description?: string;
+    accent_color?: string;
+    organization_id?: string | null;
+  }) => apiFetch<SubjectSummary>('/builder/subjects', { method: 'POST', body }),
+  builderGetSubjectTree: (subjectId: string) =>
+    apiFetch<SubjectTree<AuthorLesson>>(`/builder/subjects/${subjectId}`),
+  builderUpdateSubject: (subjectId: string, body: Record<string, unknown>) =>
+    apiFetch<SubjectSummary>(`/builder/subjects/${subjectId}`, { method: 'PATCH', body }),
+  builderDeleteSubject: (subjectId: string) =>
+    apiFetch<{ message: string }>(`/builder/subjects/${subjectId}`, { method: 'DELETE' }),
+  builderCreateCompetency: (body: {
+    subject_id: string;
+    code: string;
+    name: string;
+    bloom_level: string;
+  }) => apiFetch<Record<string, unknown>>('/builder/competencies', { method: 'POST', body }),
+  builderCreateUnit: (subjectId: string, body: { title: string; description?: string }) =>
+    apiFetch<{ id: string; title: string }>(`/builder/subjects/${subjectId}/units`, {
+      method: 'POST',
+      body,
+    }),
+  builderCreatePath: (unitId: string, body: { title: string; description?: string }) =>
+    apiFetch<{ id: string; title: string }>(`/builder/units/${unitId}/learning-paths`, {
+      method: 'POST',
+      body,
+    }),
+  builderCreateModule: (pathId: string, body: { title: string; description?: string }) =>
+    apiFetch<{ id: string; title: string }>(`/builder/learning-paths/${pathId}/modules`, {
+      method: 'POST',
+      body,
+    }),
+  builderCreateLesson: (
+    moduleId: string,
+    body: {
+      title: string;
+      summary?: string;
+      objective?: string;
+      content_html?: string;
+      estimated_minutes?: number;
+    },
+  ) => apiFetch<AuthorLesson>(`/builder/modules/${moduleId}/lessons`, { method: 'POST', body }),
+  builderUpdateLesson: (lessonId: string, body: Record<string, unknown>) =>
+    apiFetch<AuthorLesson>(`/builder/lessons/${lessonId}`, { method: 'PATCH', body }),
+  builderDeleteLesson: (lessonId: string) =>
+    apiFetch<{ message: string }>(`/builder/lessons/${lessonId}`, { method: 'DELETE' }),
+  builderCreateActivity: (lessonId: string, body: Record<string, unknown>) =>
+    apiFetch<AuthorActivity>(`/builder/lessons/${lessonId}/activities`, { method: 'POST', body }),
+  builderUpdateActivity: (activityId: string, body: Record<string, unknown>) =>
+    apiFetch<AuthorActivity>(`/builder/activities/${activityId}`, { method: 'PATCH', body }),
+  builderDeleteActivity: (activityId: string) =>
+    apiFetch<{ message: string }>(`/builder/activities/${activityId}`, { method: 'DELETE' }),
+  builderReorder: (body: {
+    entity_type: 'unit' | 'learning_path' | 'module' | 'lesson' | 'activity';
+    parent_id: string;
+    ordered_ids: string[];
+  }) => apiFetch<{ reordered: Array<{ id: string; position: number }> }>('/builder/reorder', { method: 'POST', body }),
+  builderDuplicate: (entityType: 'subject' | 'lesson', id: string) =>
+    apiFetch<Record<string, unknown>>('/builder/duplicate', {
+      method: 'POST',
+      body: { entity_type: entityType, id },
+    }),
+  builderExportSubject: (subjectId: string) =>
+    apiFetch<Record<string, unknown>>(`/builder/subjects/${subjectId}/export`),
+  builderImportSubject: (bundle: Record<string, unknown>) =>
+    apiFetch<SubjectTree<AuthorLesson>>('/builder/subjects/import', { method: 'POST', body: bundle }),
+
+  // Editorial Actions
+  editorialAction: (
+    entityType: 'subject' | 'lesson',
+    entityId: string,
+    action: 'submit-review' | 'approve' | 'reject' | 'publish' | 'archive',
+    note = '',
+  ) =>
+    apiFetch<Record<string, unknown>>(`/content/${entityType}/${entityId}/${action}`, {
+      method: 'POST',
+      body: note ? { note } : {},
+    }),
+
+  // Organizations & Analytics (Teacher / Admin)
+  listOrganizations: () => apiFetch<{ items: Organization[] }>('/organizations?per_page=50'),
+  createOrganization: (body: { name: string; description?: string; timezone?: string }) =>
+    apiFetch<Organization>('/organizations', { method: 'POST', body }),
+  listClasses: (orgId: string) => apiFetch<{ items: ClassRoom[] }>(`/organizations/${orgId}/classes`),
+  createClass: (orgId: string, body: { name: string; code: string; term?: string }) =>
+    apiFetch<ClassRoom>(`/organizations/${orgId}/classes`, { method: 'POST', body }),
+  enrollStudent: (orgId: string, classId: string, email: string) =>
+    apiFetch<Record<string, unknown>>(`/organizations/${orgId}/classes/${classId}/enrollments`, {
+      method: 'POST',
+      body: { email },
+    }),
+  getAnalyticsOverview: (orgId?: string) =>
+    apiFetch<AnalyticsOverview>(`/analytics/overview${orgId ? `?organization_id=${orgId}` : ''}`),
+  getClassReport: (classId: string) =>
+    apiFetch<{
+      class: { id: string; name: string; code: string; term: string };
+      students: Array<{
+        user_id: string;
+        full_name: string;
+        email: string;
+        completed_lessons: number;
+        attempts: number;
+        accuracy_pct: number;
+        total_xp: number;
+        avg_mastery_pct: number;
+      }>;
+    }>(`/analytics/classes/${classId}`),
+};
