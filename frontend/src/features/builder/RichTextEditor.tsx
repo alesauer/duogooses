@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+import { TextSelection } from '@tiptap/pm/state';
 import { EditorContent, useEditor } from '@tiptap/react';
 import Image from '@tiptap/extension-image';
 import Link from '@tiptap/extension-link';
@@ -15,9 +16,11 @@ import {
   ArrowDown,
   ArrowUp,
   Bold,
+  Code,
   Code2,
   Columns3,
   Copy,
+  CornerDownLeft,
   FileDown,
   Heading2,
   Heading3,
@@ -28,11 +31,13 @@ import {
   List,
   ListOrdered,
   Minus,
+  Pilcrow,
   Plus,
   Quote,
   Redo2,
   Rows3,
   Sigma,
+  Strikethrough,
   Table2,
   Trash2,
   Undo2,
@@ -72,15 +77,6 @@ const CODE_LANGUAGES = [
   { value: 'plaintext', label: 'Texto simples' },
 ];
 
-function escapeHtmlAttr(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
 function isSafeHttpUrl(url: string): boolean {
   return /^https?:\/\/.+/i.test(url.trim());
 }
@@ -97,6 +93,11 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
   const [formCodeLang, setFormCodeLang] = useState('python');
   const [formCodeBody, setFormCodeBody] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [, setEditorTick] = useState(0);
+
+  // Track last HTML emitted by the editor itself so parent re-renders never wipe undo history
+  const lastEmittedRef = useRef<string>(value || '');
+  const savedSelectionRef = useRef<{ from: number; to: number } | null>(null);
 
   const editor = useEditor({
     extensions: [
@@ -104,10 +105,14 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
       Placeholder.configure({
         placeholder:
           placeholder ||
-          'Escreva em blocos... Use $x^2$ para fórmulas KaTeX ou clique em "+ Bloco".',
+          'Escreva o conteúdo da lição aqui... Use os botões acima, $x^2$ para fórmulas KaTeX ou clique em "+ Bloco".',
       }),
       Image.configure({ inline: false, allowBase64: false }),
-      Link.configure({ openOnClick: false, autolink: true }),
+      Link.configure({
+        openOnClick: false,
+        autolink: true,
+        HTMLAttributes: { target: '_blank', rel: 'noopener noreferrer' },
+      }),
       Table.configure({ resizable: false }),
       TableRow,
       TableHeader,
@@ -115,19 +120,30 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
     ],
     content: value || '',
     onUpdate: ({ editor: ed }) => {
-      onChange(ed.getHTML());
+      const html = ed.getHTML();
+      lastEmittedRef.current = html;
+      onChange(html);
+    },
+    onSelectionUpdate: () => {
+      setEditorTick((t) => t + 1);
+    },
+    onTransaction: () => {
+      setEditorTick((t) => t + 1);
     },
     editorProps: {
       attributes: {
-        class:
-          'min-h-[300px] px-5 py-4 text-sm font-medium leading-relaxed text-slate-800 focus:outline-none prose prose-slate max-w-none',
+        class: 'rich-content min-h-[320px] px-5 py-4 focus:outline-none',
       },
     },
   });
 
+  // Sync only when `value` changes externally (e.g. switched lesson, restored draft, reloaded server)
   useEffect(() => {
-    if (editor && value !== editor.getHTML()) {
-      editor.commands.setContent(value || '', false);
+    if (!editor) return;
+    const incoming = value || '';
+    if (incoming !== lastEmittedRef.current && incoming !== editor.getHTML()) {
+      lastEmittedRef.current = incoming;
+      editor.commands.setContent(incoming, false);
     }
   }, [value, editor]);
 
@@ -151,7 +167,13 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
 
   if (!editor) return null;
 
+  const preventFocusSteal = (e: React.MouseEvent) => {
+    e.preventDefault();
+  };
+
   const openDialog = (kind: BlockDialogKind) => {
+    const { from, to } = editor.state.selection;
+    savedSelectionRef.current = { from, to };
     setFormError(null);
     setFormUrl('');
     setFormTitle('');
@@ -162,17 +184,36 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
     setFormFormulaDisplay('block');
     setFormCodeLang('python');
     setFormCodeBody('');
-    setDialogKind(kind);
+    // Open dialog on next tick so Radix DropdownMenu closes cleanly without fighting focus
+    window.setTimeout(() => setDialogKind(kind), 0);
   };
 
   const closeDialog = () => {
     setDialogKind(null);
     setFormError(null);
-    requestAnimationFrame(() => editor.commands.focus());
+    window.setTimeout(() => editor.commands.focus(), 20);
+  };
+
+  const runAfterDialogClose = (fn: () => void) => {
+    setDialogKind(null);
+    setFormError(null);
+    window.setTimeout(() => {
+      const saved = savedSelectionRef.current;
+      if (saved) {
+        const maxPos = editor.state.doc.content.size;
+        const from = Math.min(saved.from, maxPos);
+        const to = Math.min(saved.to, maxPos);
+        editor.chain().focus().setTextSelection({ from, to }).run();
+      } else {
+        editor.commands.focus('end');
+      }
+      fn();
+    }, 30);
   };
 
   const submitDialog = () => {
     setFormError(null);
+
     if (dialogKind === 'image') {
       if (!isSafeHttpUrl(formUrl)) {
         setFormError('Informe uma URL válida iniciando com http:// ou https://.');
@@ -186,20 +227,22 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
             : formImageSize === 'lg'
               ? '720px'
               : '100%';
-      const safeSrc = escapeHtmlAttr(formUrl.trim());
-      const safeAlt = escapeHtmlAttr(formAlt.trim() || 'Ilustração da lição');
-      const captionHtml = formCaption.trim()
-        ? `<p><em>${escapeHtmlAttr(formCaption.trim())}</em></p>`
-        : '';
-      editor
-        .chain()
-        .focus()
-        .setImage({ src: formUrl.trim(), alt: formAlt.trim() || 'Ilustração da lição', title: sizeWidth })
-        .insertContent(captionHtml || `<p></p>`)
-        .run();
-      void safeSrc;
-      void safeAlt;
-      closeDialog();
+      const src = formUrl.trim();
+      const alt = formAlt.trim() || 'Ilustração da lição';
+      const caption = formCaption.trim();
+      runAfterDialogClose(() => {
+        const nodes: Array<Record<string, unknown>> = [
+          { type: 'image', attrs: { src, alt, title: sizeWidth } },
+        ];
+        if (caption) {
+          nodes.push({
+            type: 'paragraph',
+            content: [{ type: 'text', marks: [{ type: 'italic' }], text: caption }],
+          });
+        }
+        nodes.push({ type: 'paragraph' });
+        editor.chain().focus().insertContent(nodes).run();
+      });
       return;
     }
 
@@ -208,17 +251,35 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
         setFormError('Informe uma URL válida do vídeo (YouTube, Vimeo ou MP4).');
         return;
       }
-      const title = escapeHtmlAttr(formTitle.trim() || 'Vídeo complementar');
-      const url = escapeHtmlAttr(formUrl.trim());
-      const desc = formCaption.trim() ? `<br /><span>${escapeHtmlAttr(formCaption.trim())}</span>` : '';
-      editor
-        .chain()
-        .focus()
-        .insertContent(
-          `<blockquote><p><strong>Vídeo: ${title}</strong> — <a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>${desc}</p></blockquote><p></p>`,
-        )
-        .run();
-      closeDialog();
+      const title = formTitle.trim() || 'Vídeo complementar';
+      const url = formUrl.trim();
+      const desc = formCaption.trim();
+      runAfterDialogClose(() => {
+        const inline: Array<Record<string, unknown>> = [
+          { type: 'text', marks: [{ type: 'bold' }], text: `Vídeo: ${title}` },
+          { type: 'text', text: ' — ' },
+          {
+            type: 'text',
+            marks: [{ type: 'link', attrs: { href: url, target: '_blank' } }],
+            text: url,
+          },
+        ];
+        if (desc) {
+          inline.push({ type: 'hardBreak' });
+          inline.push({ type: 'text', text: desc });
+        }
+        editor
+          .chain()
+          .focus()
+          .insertContent([
+            {
+              type: 'blockquote',
+              content: [{ type: 'paragraph', content: inline }],
+            },
+            { type: 'paragraph' },
+          ])
+          .run();
+      });
       return;
     }
 
@@ -227,16 +288,34 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
         setFormError('Informe uma URL válida de áudio (http:// ou https://).');
         return;
       }
-      const title = escapeHtmlAttr(formTitle.trim() || 'Áudio complementar');
-      const url = escapeHtmlAttr(formUrl.trim());
-      editor
-        .chain()
-        .focus()
-        .insertContent(
-          `<blockquote><p><strong>Áudio: ${title}</strong> — <a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a></p></blockquote><p></p>`,
-        )
-        .run();
-      closeDialog();
+      const title = formTitle.trim() || 'Áudio complementar';
+      const url = formUrl.trim();
+      runAfterDialogClose(() => {
+        editor
+          .chain()
+          .focus()
+          .insertContent([
+            {
+              type: 'blockquote',
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [
+                    { type: 'text', marks: [{ type: 'bold' }], text: `Áudio: ${title}` },
+                    { type: 'text', text: ' — ' },
+                    {
+                      type: 'text',
+                      marks: [{ type: 'link', attrs: { href: url, target: '_blank' } }],
+                      text: url,
+                    },
+                  ],
+                },
+              ],
+            },
+            { type: 'paragraph' },
+          ])
+          .run();
+      });
       return;
     }
 
@@ -245,16 +324,33 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
         setFormError('Informe uma URL válida para o material complementar.');
         return;
       }
-      const title = escapeHtmlAttr(formTitle.trim() || 'Material complementar (PDF)');
-      const url = escapeHtmlAttr(formUrl.trim());
-      editor
-        .chain()
-        .focus()
-        .insertContent(
-          `<blockquote><p><strong>Material complementar:</strong> <a href="${url}" target="_blank" rel="noopener noreferrer">${title}</a></p></blockquote><p></p>`,
-        )
-        .run();
-      closeDialog();
+      const title = formTitle.trim() || 'Material complementar (PDF)';
+      const url = formUrl.trim();
+      runAfterDialogClose(() => {
+        editor
+          .chain()
+          .focus()
+          .insertContent([
+            {
+              type: 'blockquote',
+              content: [
+                {
+                  type: 'paragraph',
+                  content: [
+                    { type: 'text', marks: [{ type: 'bold' }], text: 'Material complementar: ' },
+                    {
+                      type: 'text',
+                      marks: [{ type: 'link', attrs: { href: url, target: '_blank' } }],
+                      text: title,
+                    },
+                  ],
+                },
+              ],
+            },
+            { type: 'paragraph' },
+          ])
+          .run();
+      });
       return;
     }
 
@@ -263,14 +359,22 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
         setFormError('Informe uma URL válida iniciando com http:// ou https://.');
         return;
       }
-      const url = escapeHtmlAttr(formUrl.trim());
-      const label = escapeHtmlAttr(formTitle.trim() || formUrl.trim());
-      editor
-        .chain()
-        .focus()
-        .insertContent(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a> `)
-        .run();
-      closeDialog();
+      const url = formUrl.trim();
+      const label = formTitle.trim() || url;
+      runAfterDialogClose(() => {
+        editor
+          .chain()
+          .focus()
+          .insertContent([
+            {
+              type: 'text',
+              marks: [{ type: 'link', attrs: { href: url, target: '_blank' } }],
+              text: label,
+            },
+            { type: 'text', text: ' ' },
+          ])
+          .run();
+      });
       return;
     }
 
@@ -284,21 +388,41 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
         setFormError(`Corrija a sintaxe LaTeX: ${formulaPreview.error}`);
         return;
       }
-      const token = formFormulaDisplay === 'block' ? `<p>$$${expr}$$</p><p></p>` : ` $${expr}$ `;
-      editor.chain().focus().insertContent(token).run();
-      closeDialog();
+      const display = formFormulaDisplay;
+      runAfterDialogClose(() => {
+        if (display === 'block') {
+          editor
+            .chain()
+            .focus()
+            .insertContent([
+              { type: 'paragraph', content: [{ type: 'text', text: `$$${expr}$$` }] },
+              { type: 'paragraph' },
+            ])
+            .run();
+        } else {
+          editor.chain().focus().insertContent(` $${expr}$ `).run();
+        }
+      });
       return;
     }
 
     if (dialogKind === 'code') {
-      const safeCode = escapeHtmlAttr(formCodeBody || '// Escreva seu código aqui');
-      const lang = escapeHtmlAttr(formCodeLang);
-      editor
-        .chain()
-        .focus()
-        .insertContent(`<pre><code class="language-${lang}">${safeCode}</code></pre><p></p>`)
-        .run();
-      closeDialog();
+      const codeText = formCodeBody.trim() ? formCodeBody : '// Escreva seu código aqui';
+      const language = formCodeLang;
+      runAfterDialogClose(() => {
+        editor
+          .chain()
+          .focus()
+          .insertContent([
+            {
+              type: 'codeBlock',
+              attrs: { language },
+              content: [{ type: 'text', text: codeText }],
+            },
+            { type: 'paragraph' },
+          ])
+          .run();
+      });
     }
   };
 
@@ -319,6 +443,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
     const { state, view } = editor;
     const copy = blk.node.type.create(blk.node.attrs, blk.node.content, blk.node.marks);
     const tr = state.tr.insert(blk.end, copy);
+    tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(blk.end + 1, tr.doc.content.size))));
     view.dispatch(tr.scrollIntoView());
     editor.commands.focus();
   };
@@ -332,15 +457,21 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
 
     const targetNode = state.doc.child(targetIdx);
     const tr = state.tr;
+    let newNodeStart = blk.pos;
     if (direction === -1) {
       const targetPos = blk.pos - targetNode.nodeSize;
       tr.delete(blk.pos, blk.end);
       tr.insert(targetPos, blk.node);
+      newNodeStart = targetPos;
     } else {
       const targetEnd = blk.end + targetNode.nodeSize;
       tr.insert(targetEnd, blk.node);
       tr.delete(blk.pos, blk.end);
+      newNodeStart = blk.pos + targetNode.nodeSize;
     }
+    tr.setSelection(
+      TextSelection.near(tr.doc.resolve(Math.min(newNodeStart + 1, tr.doc.content.size))),
+    );
     view.dispatch(tr.scrollIntoView());
     editor.commands.focus();
   };
@@ -355,18 +486,47 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
       return;
     }
     const tr = state.tr.delete(blk.pos, blk.end);
+    tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(blk.pos, tr.doc.content.size))));
+    view.dispatch(tr.scrollIntoView());
+    editor.commands.focus();
+  };
+
+  const insertParagraphBelow = () => {
+    const blk = getActiveTopBlock();
+    if (!blk) {
+      editor.chain().focus('end').insertContent({ type: 'paragraph' }).run();
+      return;
+    }
+    const { state, view } = editor;
+    const pNode = state.schema.nodes.paragraph.create();
+    const tr = state.tr.insert(blk.end, pNode);
+    tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(blk.end + 1, tr.doc.content.size))));
     view.dispatch(tr.scrollIntoView());
     editor.commands.focus();
   };
 
   const insertCallout = () => {
-    editor
-      .chain()
-      .focus()
-      .insertContent(
-        '<blockquote><p><strong>Ponto-chave:</strong> Destaque aqui um conceito essencial.</p></blockquote><p></p>',
-      )
-      .run();
+    window.setTimeout(() => {
+      editor
+        .chain()
+        .focus()
+        .insertContent([
+          {
+            type: 'blockquote',
+            content: [
+              {
+                type: 'paragraph',
+                content: [
+                  { type: 'text', marks: [{ type: 'bold' }], text: 'Ponto-chave: ' },
+                  { type: 'text', text: 'Destaque aqui um conceito essencial.' },
+                ],
+              },
+            ],
+          },
+          { type: 'paragraph' },
+        ])
+        .run();
+    }, 20);
   };
 
   const toolbar = [
@@ -383,6 +543,28 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
       run: () => editor.chain().focus().toggleItalic().run(),
     },
     {
+      label: 'Tachado',
+      icon: Strikethrough,
+      active: editor.isActive('strike'),
+      run: () => editor.chain().focus().toggleStrike().run(),
+    },
+    {
+      label: 'Código inline',
+      icon: Code,
+      active: editor.isActive('code'),
+      run: () => editor.chain().focus().toggleCode().run(),
+    },
+    {
+      label: 'Parágrafo normal',
+      icon: Pilcrow,
+      active:
+        editor.isActive('paragraph') &&
+        !editor.isActive('blockquote') &&
+        !editor.isActive('bulletList') &&
+        !editor.isActive('orderedList'),
+      run: () => editor.chain().focus().setParagraph().run(),
+    },
+    {
       label: 'Título H2',
       icon: Heading2,
       active: editor.isActive('heading', { level: 2 }),
@@ -395,7 +577,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
       run: () => editor.chain().focus().toggleHeading({ level: 3 }).run(),
     },
     {
-      label: 'Lista',
+      label: 'Lista com marcadores',
       icon: List,
       active: editor.isActive('bulletList'),
       run: () => editor.chain().focus().toggleBulletList().run(),
@@ -421,6 +603,12 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
   ];
 
   const inTable = editor.isActive('table');
+  const inCodeBlock = editor.isActive('codeBlock');
+  const activeCodeLang =
+    (editor.getAttributes('codeBlock')?.language as string | undefined) || 'plaintext';
+  const activeBlk = getActiveTopBlock();
+  const canMoveUp = Boolean(activeBlk && activeBlk.index > 0);
+  const canMoveDown = Boolean(activeBlk && activeBlk.index < editor.state.doc.childCount - 1);
 
   return (
     <div className="relative rounded-2xl border border-slate-200 bg-white shadow-xs focus-within:border-[#58CC02]">
@@ -429,6 +617,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
         {/* Undo / Redo */}
         <button
           type="button"
+          onMouseDown={preventFocusSteal}
           onClick={() => editor.chain().focus().undo().run()}
           disabled={!editor.can().undo()}
           aria-label="Desfazer"
@@ -439,6 +628,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
         </button>
         <button
           type="button"
+          onMouseDown={preventFocusSteal}
           onClick={() => editor.chain().focus().redo().run()}
           disabled={!editor.can().redo()}
           aria-label="Refazer"
@@ -456,12 +646,14 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
             <button
               key={t.label}
               type="button"
+              onMouseDown={preventFocusSteal}
               onClick={t.run}
               aria-label={t.label}
+              aria-pressed={t.active}
               title={t.label}
               className={`flex h-8 w-8 items-center justify-center rounded-lg transition cursor-pointer ${
                 t.active
-                  ? 'bg-[#58CC02] text-white'
+                  ? 'bg-[#58CC02] text-white shadow-2xs'
                   : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
               }`}
             >
@@ -473,7 +665,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
         <div className="mx-1 h-5 w-px bg-slate-200" />
 
         {/* Portaled Radix DropdownMenu for "+ Bloco" — never clipped by overflow! */}
-        <DropdownMenu.Root>
+        <DropdownMenu.Root modal={false}>
           <DropdownMenu.Trigger asChild>
             <button
               type="button"
@@ -489,7 +681,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
               align="start"
               sideOffset={6}
               collisionPadding={12}
-              className="z-50 w-60 rounded-2xl border border-slate-200 bg-white p-1.5 text-xs font-bold text-slate-700 shadow-xl"
+              className="z-50 w-64 rounded-2xl border border-slate-200 bg-white p-1.5 text-xs font-bold text-slate-700 shadow-xl"
             >
               <DropdownMenu.Item
                 onSelect={insertCallout}
@@ -542,14 +734,24 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
               </DropdownMenu.Item>
               <DropdownMenu.Item
                 onSelect={() =>
-                  editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
+                  window.setTimeout(() => {
+                    editor
+                      .chain()
+                      .focus()
+                      .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+                      .run();
+                  }, 20)
                 }
                 className="flex items-center gap-2 rounded-xl px-2.5 py-2 outline-none data-[highlighted]:bg-slate-100 cursor-pointer"
               >
                 <Table2 className="h-3.5 w-3.5 text-slate-600" /> Tabela 3×3
               </DropdownMenu.Item>
               <DropdownMenu.Item
-                onSelect={() => editor.chain().focus().setHorizontalRule().run()}
+                onSelect={() =>
+                  window.setTimeout(() => {
+                    editor.chain().focus().setHorizontalRule().run();
+                  }, 20)
+                }
                 className="flex items-center gap-2 rounded-xl px-2.5 py-2 outline-none data-[highlighted]:bg-slate-100 cursor-pointer"
               >
                 <Minus className="h-3.5 w-3.5 text-slate-500" /> Divisor horizontal
@@ -561,27 +763,36 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
         <div className="mx-1 h-5 w-px bg-slate-200" />
 
         {/* Block manipulation controls */}
-        <div className="inline-flex items-center gap-0.5" role="group" aria-label="Ações do bloco atual">
+        <div
+          className="inline-flex items-center gap-0.5"
+          role="group"
+          aria-label="Ações do bloco atual"
+        >
           <button
             type="button"
+            onMouseDown={preventFocusSteal}
             onClick={() => moveCurrentBlock(-1)}
+            disabled={!canMoveUp}
             aria-label="Mover bloco para cima"
             title="Mover bloco para cima"
-            className="flex h-8 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 cursor-pointer"
+            className="flex h-8 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 disabled:opacity-30 cursor-pointer"
           >
             <ArrowUp className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
+            onMouseDown={preventFocusSteal}
             onClick={() => moveCurrentBlock(1)}
+            disabled={!canMoveDown}
             aria-label="Mover bloco para baixo"
             title="Mover bloco para baixo"
-            className="flex h-8 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 cursor-pointer"
+            className="flex h-8 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 disabled:opacity-30 cursor-pointer"
           >
             <ArrowDown className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
+            onMouseDown={preventFocusSteal}
             onClick={duplicateCurrentBlock}
             aria-label="Duplicar bloco atual"
             title="Duplicar bloco atual"
@@ -591,6 +802,17 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
           </button>
           <button
             type="button"
+            onMouseDown={preventFocusSteal}
+            onClick={insertParagraphBelow}
+            aria-label="Novo parágrafo abaixo"
+            title="Novo parágrafo abaixo do bloco atual"
+            className="flex h-8 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 cursor-pointer"
+          >
+            <CornerDownLeft className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onMouseDown={preventFocusSteal}
             onClick={deleteCurrentBlock}
             aria-label="Excluir bloco atual"
             title="Excluir bloco atual"
@@ -605,6 +827,41 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
         </span>
       </div>
 
+      {/* Contextual Code Block bar */}
+      {inCodeBlock && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-slate-200">
+          <span className="inline-flex items-center gap-1 text-emerald-400">
+            <Code2 className="h-3.5 w-3.5" /> Bloco de código:
+          </span>
+          <select
+            aria-label="Linguagem do bloco de código"
+            value={activeCodeLang}
+            onChange={(e) =>
+              editor
+                .chain()
+                .focus()
+                .updateAttributes('codeBlock', { language: e.target.value })
+                .run()
+            }
+            className="rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-bold text-slate-100 focus:border-[#58CC02] focus:outline-none"
+          >
+            {CODE_LANGUAGES.map((l) => (
+              <option key={l.value} value={l.value}>
+                {l.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onMouseDown={preventFocusSteal}
+            onClick={insertParagraphBelow}
+            className="ml-auto inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-slate-200 hover:bg-slate-700 cursor-pointer"
+          >
+            <CornerDownLeft className="h-3 w-3" /> Sair do código (novo parágrafo)
+          </button>
+        </div>
+      )}
+
       {/* Contextual Table editing bar */}
       {inTable && (
         <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-sky-50/70 px-3 py-1.5 text-[11px] font-bold text-sky-900">
@@ -613,6 +870,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
           </span>
           <button
             type="button"
+            onMouseDown={preventFocusSteal}
             onClick={() => editor.chain().focus().addRowAfter().run()}
             className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-white px-2 py-0.5 hover:bg-sky-100 cursor-pointer"
           >
@@ -620,6 +878,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
           </button>
           <button
             type="button"
+            onMouseDown={preventFocusSteal}
             onClick={() => editor.chain().focus().deleteRow().run()}
             className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-white px-2 py-0.5 hover:bg-sky-100 cursor-pointer"
           >
@@ -627,6 +886,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
           </button>
           <button
             type="button"
+            onMouseDown={preventFocusSteal}
             onClick={() => editor.chain().focus().addColumnAfter().run()}
             className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-white px-2 py-0.5 hover:bg-sky-100 cursor-pointer"
           >
@@ -634,6 +894,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
           </button>
           <button
             type="button"
+            onMouseDown={preventFocusSteal}
             onClick={() => editor.chain().focus().deleteColumn().run()}
             className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-white px-2 py-0.5 hover:bg-sky-100 cursor-pointer"
           >
@@ -641,6 +902,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
           </button>
           <button
             type="button"
+            onMouseDown={preventFocusSteal}
             onClick={() => editor.chain().focus().deleteTable().run()}
             className="ml-auto inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-0.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
           >
@@ -649,7 +911,14 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
         </div>
       )}
 
-      <div className="rounded-b-2xl">
+      <div
+        className="min-h-[320px] cursor-text rounded-b-2xl"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) {
+            editor.commands.focus('end');
+          }
+        }}
+      >
         <EditorContent editor={editor} />
       </div>
 

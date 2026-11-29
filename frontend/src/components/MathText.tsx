@@ -81,7 +81,7 @@ export function MathText({ text, className, asHtml = false }: MathTextProps) {
   return (
     <div
       ref={containerRef}
-      className={className}
+      className={asHtml ? `rich-content ${className ?? ''}`.trim() : className}
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );

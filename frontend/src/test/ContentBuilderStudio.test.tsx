@@ -7,6 +7,7 @@ import { CourseDetailView } from '@/features/builder/CourseDetailView';
 import { CoursesCatalogView } from '@/features/builder/CoursesCatalogView';
 import type { LessonDraft } from '@/features/builder/LessonEditorPane';
 import { PropertiesPanel } from '@/features/builder/PropertiesPanel';
+import { RichTextEditor } from '@/features/builder/RichTextEditor';
 import { SubjectManagerView } from '@/features/builder/SubjectManagerView';
 import { SubjectTrailsInfoView } from '@/features/builder/SubjectTrailsInfoView';
 import type {
@@ -453,5 +454,38 @@ describe('Studio Refinements (Counters, Numbering, Module Metrics & Informative 
     await user.click(deleteBtn);
     expect(api.builderDeleteDegreeProgram).toHaveBeenCalledWith('prog-arch', { force: true });
     expect(api.builderUpdateDegreeProgram).not.toHaveBeenCalled();
+  });
+
+  it('RichTextEditor toolbar, + Bloco menu, code block, callout, and table controls emit real HTML', async () => {
+    const user = userEvent.setup();
+    let latestHtml = '<p>Texto inicial</p>';
+    const onChange = vi.fn((html: string) => {
+      latestHtml = html;
+    });
+
+    render(<RichTextEditor value={latestHtml} onChange={onChange} />);
+
+    // Toggle Heading 2 via toolbar
+    await user.click(screen.getByRole('button', { name: 'Título H2' }));
+    expect(latestHtml).toContain('<h2>');
+
+    // Toggle Code Block via toolbar -> contextual language bar must appear
+    await user.click(screen.getByRole('button', { name: 'Bloco de código' }));
+    expect(latestHtml).toContain('<pre>');
+    expect(screen.getByLabelText('Linguagem do bloco de código')).toBeInTheDocument();
+
+    // Open "+ Bloco" menu and insert Callout
+    await user.click(screen.getByRole('button', { name: 'Inserir bloco' }));
+    await user.click(await screen.findByText('Destaque / Callout'));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(latestHtml).toContain('<blockquote>');
+    expect(latestHtml).toContain('Ponto-chave');
+
+    // Open "+ Bloco" menu and insert Table 3x3 -> table bar must appear
+    await user.click(screen.getByRole('button', { name: 'Inserir bloco' }));
+    await user.click(await screen.findByText('Tabela 3×3'));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(latestHtml).toContain('<table');
+    expect(await screen.findByText('+ Linha')).toBeInTheDocument();
   });
 });
