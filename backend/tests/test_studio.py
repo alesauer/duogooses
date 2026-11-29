@@ -544,6 +544,13 @@ def test_course_hierarchy_teachers_multi_discipline_trails_and_safety(client, au
     del_ok = client.delete(f"/api/v1/builder/degree-programs/{c2_id}", headers=admin)
     assert del_ok.status_code == 200
 
+    # Course with linked disciplines CAN be deleted when explicitly confirmed with ?force=true
+    del_force = client.delete(f"/api/v1/builder/degree-programs/{c1_id}?force=true", headers=admin)
+    assert del_force.status_code == 200
+    cat_after = client.get("/api/v1/builder/catalog", headers=admin).get_json()
+    assert not any(d["id"] == c1_id for d in cat_after["degree_programs"])
+    assert not any(s["id"] in {s1["id"], s2["id"]} for s in cat_after["subjects"])
+
 
 def test_studio_refinements_autosave_conflict_duplicate_validation_versions_and_module_publish(
     client, auth_helpers

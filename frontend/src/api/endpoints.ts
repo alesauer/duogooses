@@ -152,8 +152,11 @@ export const api = {
       `/builder/degree-programs/${degreeId}`,
       { method: 'PATCH', body },
     ),
-  builderDeleteDegreeProgram: (degreeId: string) =>
-    apiFetch<{ message: string }>(`/builder/degree-programs/${degreeId}`, { method: 'DELETE' }),
+  builderDeleteDegreeProgram: (degreeId: string, options?: { force?: boolean }) =>
+    apiFetch<{ message: string }>(
+      `/builder/degree-programs/${degreeId}${options?.force ? '?force=true' : ''}`,
+      { method: 'DELETE' },
+    ),
   builderGetCourseTeachers: (degreeId: string) =>
     apiFetch<{ items: import('@/features/builder/studioTypes').TeacherCandidate[] }>(
       `/builder/degree-programs/${degreeId}/teachers`,

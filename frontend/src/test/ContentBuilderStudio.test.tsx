@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 
+import { api } from '@/api/endpoints';
 import { CourseDetailView } from '@/features/builder/CourseDetailView';
 import { CoursesCatalogView } from '@/features/builder/CoursesCatalogView';
 import type { LessonDraft } from '@/features/builder/LessonEditorPane';
@@ -18,6 +20,8 @@ vi.mock('@/api/endpoints', () => ({
     listOrganizations: vi.fn().mockResolvedValue({ items: [] }),
     builderListTeachers: vi.fn().mockResolvedValue({ items: [] }),
     builderGetSubjectTeachers: vi.fn().mockResolvedValue({ items: [] }),
+    builderDeleteDegreeProgram: vi.fn().mockResolvedValue({ message: 'Curso removido.' }),
+    builderUpdateDegreeProgram: vi.fn().mockResolvedValue({}),
     builderGetSubjectReferencedTrails: vi.fn().mockResolvedValue({
       subject_id: 'subj-1',
       items: [
@@ -400,5 +404,54 @@ describe('Studio Refinements (Counters, Numbering, Module Metrics & Informative 
     expect(await screen.findByText('Trilha de Nivelamento')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /administrar trilhas no curso/i }));
     expect(onGoToCourseTrails).toHaveBeenCalledTimes(1);
+  });
+
+  it('deletes an archived course with subjects permanently (never looping back to draft)', async () => {
+    const onRefresh = vi.fn().mockResolvedValue(undefined);
+    const archivedCatalog: StudioCatalog = {
+      degree_programs: [
+        {
+          ...mockCatalog.degree_programs[0],
+          id: 'prog-arch',
+          title: 'Curso Arquivado com Disciplina',
+          status: 'archived',
+          subject_count: 2,
+        },
+      ],
+      subjects: [],
+    };
+
+    render(
+      <CoursesCatalogView
+        catalog={archivedCatalog}
+        canPublish
+        onOpenCourse={vi.fn()}
+        onRefresh={onRefresh}
+        onNotify={vi.fn()}
+      />,
+    );
+
+    // Open dropdown menu -> Excluir curso
+    const user = userEvent.setup();
+    const menuTrigger = screen.getByRole('button', {
+      name: /Ações do curso Curso Arquivado com Disciplina/i,
+    });
+    await user.click(menuTrigger);
+    await user.click(await screen.findByText('Excluir curso'));
+
+    // Must NOT show "Arquivar curso" (course is already archived)
+    expect(screen.queryByRole('button', { name: /^Arquivar curso$/i })).not.toBeInTheDocument();
+
+    // Cascade delete button starts disabled until explicit confirmation checkbox is checked
+    const deleteBtn = screen.getByRole('button', { name: /Excluir definitivamente/i });
+    expect(deleteBtn).toBeDisabled();
+
+    const checkbox = screen.getByRole('checkbox');
+    await user.click(checkbox);
+    expect(deleteBtn).not.toBeDisabled();
+
+    await user.click(deleteBtn);
+    expect(api.builderDeleteDegreeProgram).toHaveBeenCalledWith('prog-arch', { force: true });
+    expect(api.builderUpdateDegreeProgram).not.toHaveBeenCalled();
   });
 });

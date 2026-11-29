@@ -51,6 +51,7 @@ from app.modules.content.service import (
     has_unpublished_changes,
     import_subject_bundle,
     publish_lesson_snapshot,
+    purge_lessons_runtime_refs,
     resolve_lesson_subject,
     resolve_subject_org_id,
     serialize_activity_author,
@@ -384,24 +385,44 @@ def update_degree_program(degree_id: str):
     if request.method == "DELETE":
         if not ctx.can_publish_in_org(dp.organization_id):
             raise AppError("FORBIDDEN", "Apenas administradores podem excluir cursos.", 403)
-        linked_count = (
-            db.session.scalar(
-                select(func.count(Subject.id)).where(Subject.degree_program_id == dp.id)
-            )
-            or 0
-        )
-        if linked_count > 0:
+        force = request.args.get("force", "").lower() in {"1", "true", "yes"}
+        linked_subjects = db.session.scalars(
+            select(Subject).where(Subject.degree_program_id == dp.id)
+        ).all()
+        linked_count = len(linked_subjects)
+        if linked_count > 0 and not force:
             raise AppError(
                 "COURSE_HAS_SUBJECTS",
                 f"Este curso possui {linked_count} disciplina(s) vinculada(s). "
-                "Remova ou mova as disciplinas antes de excluir, ou arquive o curso.",
+                "Remova ou mova as disciplinas antes de excluir, arquive o curso "
+                "ou confirme a exclusão definitiva em cascata.",
                 409,
             )
+        if linked_subjects:
+            subj_ids = [s.id for s in linked_subjects]
+            lesson_ids = list(
+                db.session.scalars(
+                    select(Lesson.id)
+                    .join(Module, Module.id == Lesson.module_id)
+                    .where(Module.subject_id.in_(subj_ids))
+                ).all()
+            )
+            purge_lessons_runtime_refs(lesson_ids)
+            for s in linked_subjects:
+                db.session.delete(s)
+            db.session.flush()
+        course_trails = db.session.scalars(
+            select(LearningPath).where(LearningPath.degree_program_id == dp.id)
+        ).all()
+        for tr in course_trails:
+            db.session.delete(tr)
+        db.session.flush()
         record_audit_log(
             "builder.degree_program_deleted",
             "degree_program",
             dp.id,
             organization_id=dp.organization_id,
+            metadata={"force": force, "deleted_subject_count": linked_count},
         )
         db.session.delete(dp)
         db.session.commit()

@@ -67,6 +67,7 @@ export function CoursesCatalogView({
   const [status, setStatus] = useState<'draft' | 'published' | 'archived'>('draft');
   const [busy, setBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DegreeProgram | null>(null);
+  const [confirmCascadeDelete, setConfirmCascadeDelete] = useState(false);
 
   useEffect(() => {
     void api
@@ -183,14 +184,30 @@ export function CoursesCatalogView({
     }
   };
 
-  const handleConfirmDelete = async () => {
+  const handleArchiveCourseOnly = async (course: DegreeProgram) => {
+    setBusy(true);
+    try {
+      await api.builderUpdateDegreeProgram(course.id, { status: 'archived' });
+      await onRefresh();
+      setDeleteTarget(null);
+      setConfirmCascadeDelete(false);
+      onNotify('Curso arquivado.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Erro ao arquivar curso.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmDelete = async (force = false) => {
     if (!deleteTarget) return;
     setBusy(true);
     try {
-      await api.builderDeleteDegreeProgram(deleteTarget.id);
+      await api.builderDeleteDegreeProgram(deleteTarget.id, { force });
       await onRefresh();
       setDeleteTarget(null);
-      onNotify('Curso excluído.');
+      setConfirmCascadeDelete(false);
+      onNotify('Curso excluído permanentemente.');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Não foi possível excluir o curso.', 'error');
     } finally {
@@ -393,7 +410,10 @@ export function CoursesCatalogView({
                               <>
                                 <DropdownMenu.Separator className="my-1 h-px bg-slate-100" />
                                 <DropdownMenu.Item
-                                  onSelect={() => setDeleteTarget(course)}
+                                  onSelect={() => {
+                                    setConfirmCascadeDelete(false);
+                                    setDeleteTarget(course);
+                                  }}
                                   className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-rose-600 outline-none hover:bg-rose-50 cursor-pointer"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" /> Excluir curso
@@ -596,7 +616,15 @@ export function CoursesCatalogView({
       </Dialog.Root>
 
       {/* DELETE COURSE CONFIRMATION */}
-      <Dialog.Root open={Boolean(deleteTarget)} onOpenChange={(o) => !o && setDeleteTarget(null)}>
+      <Dialog.Root
+        open={Boolean(deleteTarget)}
+        onOpenChange={(o) => {
+          if (!o) {
+            setDeleteTarget(null);
+            setConfirmCascadeDelete(false);
+          }
+        }}
+      >
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/45" />
           <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[92vw] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
@@ -605,36 +633,63 @@ export function CoursesCatalogView({
             </Dialog.Title>
             <Dialog.Description className="mt-2 text-sm text-slate-600">
               {(deleteTarget?.subject_count ?? 0) > 0
-                ? `Este curso possui ${deleteTarget?.subject_count} disciplina(s) vinculada(s). Para preservar a integridade dos dados, remova ou mova as disciplinas primeiro — ou arquive o curso.`
-                : 'Tem certeza que deseja excluir este curso? Esta ação não pode ser desfeita.'}
+                ? deleteTarget?.status === 'archived'
+                  ? `Este curso arquivado ainda possui ${deleteTarget.subject_count} disciplina(s) vinculada(s). Você pode excluí-lo definitivamente junto com todo o seu conteúdo abaixo.`
+                  : `Este curso possui ${deleteTarget?.subject_count} disciplina(s) vinculada(s). Para preservar os dados, você pode arquivá-lo — ou confirmar a exclusão definitiva em cascata.`
+                : 'Tem certeza que deseja excluir este curso permanentemente? Esta ação não pode ser desfeita.'}
             </Dialog.Description>
-            <div className="mt-5 flex justify-end gap-2">
-              <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(null)}>
+
+            {(deleteTarget?.subject_count ?? 0) > 0 && (
+              <label className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50/70 p-3 text-xs font-semibold text-rose-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={confirmCascadeDelete}
+                  onChange={(e) => setConfirmCascadeDelete(e.target.checked)}
+                  className="mt-0.5 accent-rose-600"
+                />
+                <span>
+                  Confirmo que desejo excluir permanentemente o curso, suas{' '}
+                  {deleteTarget?.subject_count} disciplina(s), módulos, lições e trilhas vinculadas.
+                  Esta ação não pode ser desfeita.
+                </span>
+              </label>
+            )}
+
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setDeleteTarget(null);
+                  setConfirmCascadeDelete(false);
+                }}
+              >
                 Cancelar
               </Button>
-              {(deleteTarget?.subject_count ?? 0) === 0 ? (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleConfirmDelete()}
-                  className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer"
-                >
-                  Confirmar exclusão
-                </button>
-              ) : (
+              {(deleteTarget?.subject_count ?? 0) > 0 && deleteTarget?.status !== 'archived' && (
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => {
-                    if (deleteTarget) {
-                      void handleArchiveToggle(deleteTarget).then(() => setDeleteTarget(null));
-                    }
+                    if (deleteTarget) void handleArchiveCourseOnly(deleteTarget);
                   }}
                   className="rounded-xl bg-amber-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
                 >
                   Arquivar curso
                 </button>
               )}
+              <button
+                type="button"
+                disabled={
+                  busy || ((deleteTarget?.subject_count ?? 0) > 0 && !confirmCascadeDelete)
+                }
+                onClick={() => void handleConfirmDelete((deleteTarget?.subject_count ?? 0) > 0)}
+                className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-rose-700 disabled:opacity-45 cursor-pointer"
+              >
+                {(deleteTarget?.subject_count ?? 0) > 0
+                  ? 'Excluir definitivamente'
+                  : 'Confirmar exclusão'}
+              </button>
             </div>
           </Dialog.Content>
         </Dialog.Portal>

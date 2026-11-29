@@ -111,6 +111,7 @@ export function CourseDetailView({
     (course.status as 'draft' | 'published' | 'archived') || 'draft',
   );
   const [deleteCourseOpen, setDeleteCourseOpen] = useState(false);
+  const [confirmCascadeCourseDelete, setConfirmCascadeCourseDelete] = useState(false);
 
   // Teachers & Organizations
   const [orgs, setOrgs] = useState<Array<{ id: string; name: string }>>([]);
@@ -373,10 +374,11 @@ export function CourseDetailView({
   const handleDeleteCourse = async () => {
     setBusy(true);
     try {
-      await api.builderDeleteDegreeProgram(course.id);
+      await api.builderDeleteDegreeProgram(course.id, { force: subjects.length > 0 });
       await onRefresh();
       setDeleteCourseOpen(false);
-      onNotify('Curso excluído.');
+      setConfirmCascadeCourseDelete(false);
+      onNotify('Curso excluído permanentemente.');
       onBackToStudio();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Não foi possível excluir o curso.', 'error');
@@ -1307,7 +1309,13 @@ export function CourseDetailView({
       </Dialog.Root>
 
       {/* DELETE COURSE CONFIRMATION */}
-      <Dialog.Root open={deleteCourseOpen} onOpenChange={setDeleteCourseOpen}>
+      <Dialog.Root
+        open={deleteCourseOpen}
+        onOpenChange={(o) => {
+          setDeleteCourseOpen(o);
+          if (!o) setConfirmCascadeCourseDelete(false);
+        }}
+      >
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/45" />
           <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[92vw] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
@@ -1316,23 +1324,42 @@ export function CourseDetailView({
             </Dialog.Title>
             <Dialog.Description className="mt-2 text-sm text-slate-600">
               {subjects.length > 0
-                ? `Este curso possui ${subjects.length} disciplina(s). Remova ou mova as disciplinas antes de excluir.`
+                ? `Este curso possui ${subjects.length} disciplina(s) vinculada(s). Confirme abaixo se deseja excluir o curso e todo o conteúdo vinculado permanentemente.`
                 : 'Esta ação removerá o curso permanentemente.'}
             </Dialog.Description>
+            {subjects.length > 0 && (
+              <label className="mt-4 flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50/70 p-3 text-xs font-semibold text-rose-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={confirmCascadeCourseDelete}
+                  onChange={(e) => setConfirmCascadeCourseDelete(e.target.checked)}
+                  className="mt-0.5 accent-rose-600"
+                />
+                <span>
+                  Confirmo que desejo excluir permanentemente o curso, suas {subjects.length}{' '}
+                  disciplina(s), módulos, lições e trilhas vinculadas.
+                </span>
+              </label>
+            )}
             <div className="mt-5 flex justify-end gap-2">
-              <Button variant="ghost" size="sm" onClick={() => setDeleteCourseOpen(false)}>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setDeleteCourseOpen(false);
+                  setConfirmCascadeCourseDelete(false);
+                }}
+              >
                 Cancelar
               </Button>
-              {subjects.length === 0 && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleDeleteCourse()}
-                  className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-rose-700 cursor-pointer"
-                >
-                  Confirmar exclusão
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={busy || (subjects.length > 0 && !confirmCascadeCourseDelete)}
+                onClick={() => void handleDeleteCourse()}
+                className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-rose-700 disabled:opacity-45 cursor-pointer"
+              >
+                {subjects.length > 0 ? 'Excluir definitivamente' : 'Confirmar exclusão'}
+              </button>
             </div>
           </Dialog.Content>
         </Dialog.Portal>
