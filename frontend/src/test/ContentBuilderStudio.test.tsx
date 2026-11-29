@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { api } from '@/api/endpoints';
+import { MathText } from '@/components/MathText';
 import { CourseDetailView } from '@/features/builder/CourseDetailView';
 import { CoursesCatalogView } from '@/features/builder/CoursesCatalogView';
 import type { LessonDraft } from '@/features/builder/LessonEditorPane';
@@ -514,5 +515,26 @@ describe('Studio Refinements (Counters, Numbering, Module Metrics & Informative 
     expect(latestHtml).toContain('<strong>destaque</strong>');
     expect(latestHtml).toContain('<li>');
     expect(latestHtml).not.toContain('<script>');
+  });
+
+  it('MathText asHtml preserves HTML tables and currency R$ values while rendering KaTeX math', () => {
+    const htmlWithCurrencyAndMath =
+      '<h1>Pix na Prática</h1><p>Transferir R$ 0,00 ou R$ 50,00.</p><table><tbody><tr><td><p>Tenta transferir R$ 500,00 tendo apenas R$ 100,00 na conta.</p></td></tr></tbody></table><p>Fórmula: $x^2 + 1$</p><pre><code>echo $HOME and $USER</code></pre>';
+
+    const { container } = render(<MathText text={htmlWithCurrencyAndMath} asHtml />);
+
+    // Real HTML structure must be rendered as DOM nodes (never leaked as raw HTML text!)
+    expect(container.querySelector('h1')?.textContent).toBe('Pix na Prática');
+    expect(container.querySelector('table')).toBeInTheDocument();
+    expect(container.textContent).toContain('R$ 0,00');
+    expect(container.textContent).toContain('R$ 50,00');
+    expect(container.textContent).toContain('R$ 500,00');
+    expect(container.textContent).toContain('R$ 100,00');
+    expect(container.textContent).not.toContain('<table>');
+    expect(container.textContent).not.toContain('</td>');
+
+    // KaTeX math still renders properly, while <code> variables ($HOME) are untouched
+    expect(container.querySelector('.katex')).toBeInTheDocument();
+    expect(container.querySelector('pre code')?.textContent).toContain('$HOME');
   });
 });
