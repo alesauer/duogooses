@@ -4,15 +4,30 @@ Data: 2026-11-29
 
 ## Estado Atual (CONFIRMADO)
 
-- **Reestruturação do Studio: Cursos → Disciplinas → Conteúdos**:
+- **Refinamento Funcional e de Experiência do Studio (Fases 1 a 8 concluídas)**:
+  - Hierarquia aprovada preservada: **Meu Studio (Cursos) → Curso (5 abas) → Disciplina → Unidades (opcionais) → Módulos → Lições → Atividades**, com **Trilhas de Aprendizagem** independentes no nível do Curso.
+  - **Assistente de IA para criação de conteúdo** deliberadamente **não desenvolvido** nesta rodada (etapa futura).
   - **Backend**:
-    - Migration reversível `0007_course_studio_hierarchy` aplicada (`degree_programs.image_url`, `learning_paths.degree_program_id` para trilhas multi-disciplina no escopo do curso, tabela `degree_program_teachers`).
-    - APIs atualizadas: `GET /api/v1/builder/catalog` com agregação completa por curso (`subject_count`, `module_count`, `lesson_count`, `trail_count`, `student_count`, `teachers`), `GET/PUT /api/v1/builder/degree-programs/<id>/teachers`, `GET /api/v1/builder/degree-programs/<id>/content-options`, duplicação de curso (`entity_type="degree_program"`), proteção de exclusão (`409 COURSE_HAS_SUBJECTS`), validação de escopo de instituição ao associar disciplina a curso, e `purge_lessons_runtime_refs` / `purge_activities_runtime_refs` para exclusão segura de conteúdos já tentados por alunos.
-    - `ruff check app migrations tests` e `pytest -v tests/test_studio.py` (**5/5 testes passando**).
+    - `GET /api/v1/builder/catalog`: rollups mutuamente exclusivos (`published_subject_count`, `archived_subject_count`, `subject_count`) independentes do status do curso.
+    - `GET /api/v1/builder/trails`: métricas completas (`subject_count`, `module_count`, `lesson_count`, `estimated_minutes`, `updated_at`) + `GET /api/v1/builder/subjects/<id>/referenced-trails` (somente leitura para a aba Trilhas da disciplina).
+    - `PATCH /api/v1/builder/lessons/<id>`: controle de concorrência otimista via `expected_updated_at` retornando `409 VERSION_CONFLICT` com `details.server_updated_at`.
+    - `POST /api/v1/builder/duplicate`: suporte a `include_content: bool = True` para duplicar módulos *com conteúdo e atividades* ou *somente estrutura (títulos)* sem duplicar referências em trilhas.
+    - `GET /api/v1/builder/lessons/<id>/validation` + `publish_lesson_snapshot`: validação estruturada retornando `issues` e `warnings` acionáveis.
+    - `GET /api/v1/builder/lessons/<id>/versions`: histórico imutável de versões publicadas preservando snapshots anteriores.
+    - `POST /api/v1/builder/modules/<id>/publish`: publicação explícita de módulo reportando lições publicadas e ignoradas por pendências.
+    - Qualidade verificada: `ruff check app tests` sem erros; `pytest` **23/23 testes passando** contra PostgreSQL 16.
   - **Frontend**:
-    - **Nível 1 — Meu Studio (`CoursesCatalogView.tsx`)**: exibe **exclusivamente Cursos** em grid full-width responsivo, pesquisa, filtros (`Todos`, `Publicados`, `Rascunhos`, `Arquivados`), contadores (`Disciplinas`, `Módulos`, `Lições`), estado vazio dedicado e modal de criação/edição de curso (instituição opcional).
-    - **Nível 2 — Gerenciamento do Curso (`CourseDetailView.tsx`)**: breadcrumb `Meu Studio › Curso` e 5 abas (**Visão Geral**, **Disciplinas** com alternância Cards/Tabela, **Trilhas de Aprendizagem** multi-disciplina, **Professores** por curso e por disciplina, **Configurações**).
-    - **Nível 3 — Studio da Disciplina (`ContentBuilderPage.tsx`, `SubjectManagerView.tsx`, `LessonEditorPane.tsx`, `TrailsManagerView.tsx`)**: breadcrumbs clicáveis completos (`Meu Studio › Curso › Disciplina › [Unidade ›] Módulo › Lição`), unidades opcionais, módulos diretos, editor focado com 5 abas e trilhas independentes.
-    - `npm run typecheck`, `npm run lint`, `npm test` (**11/11 testes passando**) e `npm run build` — todos aprovados.
+    - `CoursesCatalogView.tsx` e `CourseDetailView.tsx`: filtros/contadores 100% consistentes (`Todos === Publicados + Rascunhos + Arquivados`) e resumo independente de disciplinas nos cards de curso.
+    - `TrailsManagerView.tsx` e `SubjectTrailsInfoView.tsx`: métricas completas das trilhas, pré-visualização da visão do aluno, ações rápidas publicar/arquivar e visão informativa somente leitura dentro da disciplina.
+    - `useAutosave.ts`, `draftRecoveryStore.ts` e `ContentBuilderPage.tsx`: salvamento automático confirmado pelo servidor, indicadores explícitos (`Salvando...`, `Salvo às HH:MM`, `Alterações não salvas`, `Reconectando...`, `Conflito de versão`), recuperação de rascunho em IndexedDB e diálogos Radix seguros (zero `window.confirm` / `window.prompt` no Studio).
+    - `RichTextEditor.tsx`, `LessonEditorPane.tsx` e `MathText.tsx`: 3 modos de largura (`Confortável`, `Ampla`, `Foco`), menu `+ Bloco` via Radix `DropdownMenu` em portal (sem recorte), modais dedicados (Imagem com alt/legenda/tamanho, Vídeo, Áudio, Material, Link, KaTeX com preview em tempo real, Código com linguagem e botão copiar na visão do aluno), desfazer/refazer, mover/duplicar/excluir bloco atual, barra contextual de tabela e preview responsivo (Desktop / Tablet / Celular).
+    - `SubjectManagerView.tsx`: numeração automática (`Módulo 01`, `001`, `002`...), métricas por módulo (publicadas, rascunhos, minutos, % completo), modal de escolha de duplicação de módulo e resumo prévio de publicação de módulo.
+    - Qualidade verificada: `npm run typecheck`, `npm run lint`, `npm test` (**14/14 testes passando**) e `npm run build` PWA.
   - **Infra / Docker**:
-    - Stack Docker Compose reconstruída com migration `0007_course_studio_hierarchy`, seed demo e smoke tests validados em `http://localhost:3080`.
+    - Stack Docker Compose reconstruída (`backend`, `frontend`, `worker`, `postgres`, `redis`), `alembic upgrade head`, `seed-demo` executado e `infra/smoke_test.py` validado contra `http://127.0.0.1:3080`.
+    - Contas demo locais: `admin@duogooses.edu.br` (`AdminDemo123!`), `prof@duogooses.edu.br` (`ProfDemo123!`), `aluno@duogooses.edu.br` (`AlunoDemo123!`).
+
+## Próximos Passos (PENDENTE)
+
+- Quando o responsável autorizar a etapa futura: projetar e implementar o assistente de criação de conteúdo com IA (fora de escopo nesta entrega).
+- Para deploy em produção via Dokploy: fornecer domínio/DNS e credenciais do ambiente (`docker-compose.dokploy.yml` pronto).

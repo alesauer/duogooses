@@ -6,6 +6,7 @@ import { CoursesCatalogView } from '@/features/builder/CoursesCatalogView';
 import type { LessonDraft } from '@/features/builder/LessonEditorPane';
 import { PropertiesPanel } from '@/features/builder/PropertiesPanel';
 import { SubjectManagerView } from '@/features/builder/SubjectManagerView';
+import { SubjectTrailsInfoView } from '@/features/builder/SubjectTrailsInfoView';
 import type {
   StudioCatalog,
   StudioLessonDetail,
@@ -17,6 +18,33 @@ vi.mock('@/api/endpoints', () => ({
     listOrganizations: vi.fn().mockResolvedValue({ items: [] }),
     builderListTeachers: vi.fn().mockResolvedValue({ items: [] }),
     builderGetSubjectTeachers: vi.fn().mockResolvedValue({ items: [] }),
+    builderGetSubjectReferencedTrails: vi.fn().mockResolvedValue({
+      subject_id: 'subj-1',
+      items: [
+        {
+          id: 'tr-1',
+          organization_id: null,
+          degree_program_id: 'prog-1',
+          subject_id: null,
+          unit_id: null,
+          title: 'Trilha de Nivelamento',
+          description: 'Trilha introdutória do curso',
+          image_url: '',
+          objective: '',
+          target_audience: 'Calouros',
+          difficulty: 'easy',
+          position: 0,
+          status: 'published',
+          item_count: 2,
+          subject_count: 1,
+          module_count: 1,
+          lesson_count: 2,
+          estimated_minutes: 18,
+          items: [],
+          updated_at: '2026-01-01T00:00:00Z',
+        },
+      ],
+    }),
   },
 }));
 
@@ -306,5 +334,71 @@ describe('PropertiesPanel', () => {
     const titleInput = screen.getByDisplayValue('O que é ciência');
     fireEvent.change(titleInput, { target: { value: 'O que é método científico' } });
     expect(onDraftChange).toHaveBeenCalledWith({ title: 'O que é método científico' });
+  });
+});
+
+describe('Studio Refinements (Counters, Numbering, Module Metrics & Informative Trails)', () => {
+  it('computes mutually exclusive course counters (Todos === Publicados + Rascunhos + Arquivados)', () => {
+    const multiCatalog: StudioCatalog = {
+      degree_programs: [
+        { ...mockCatalog.degree_programs[0], id: 'p1', title: 'Curso Publicado', status: 'published' },
+        { ...mockCatalog.degree_programs[0], id: 'p2', title: 'Curso Rascunho', status: 'draft' },
+        { ...mockCatalog.degree_programs[0], id: 'p3', title: 'Curso Arquivado', status: 'archived' },
+      ],
+      subjects: [],
+    };
+    render(
+      <CoursesCatalogView
+        catalog={multiCatalog}
+        canPublish
+        onOpenCourse={vi.fn()}
+        onRefresh={vi.fn()}
+        onNotify={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: /Todos \(3\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Publicados \(1\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Rascunhos \(1\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Arquivados \(1\)/i })).toBeInTheDocument();
+  });
+
+  it('displays zero-padded numbering (Módulo 01 / 001) and enriched duration/completion metrics', () => {
+    render(
+      <SubjectManagerView
+        tree={mockTree}
+        onOpenLesson={vi.fn()}
+        onPreviewLesson={vi.fn()}
+        onCreateUnit={vi.fn()}
+        onCreateModule={vi.fn()}
+        onCreateLesson={vi.fn()}
+        onRename={vi.fn()}
+        onDuplicate={vi.fn()}
+        onMove={vi.fn()}
+        onDelete={vi.fn()}
+        onReorder={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByText('Módulo 01').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('001').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('100% completo')).toBeInTheDocument();
+    expect(screen.getByText('10 min')).toBeInTheDocument();
+  });
+
+  it('shows read-only referenced trails inside discipline Studio and navigates to Course Trails', async () => {
+    const onGoToCourseTrails = vi.fn();
+    render(
+      <SubjectTrailsInfoView
+        subjectId="subj-1"
+        subjectTitle="Metodologia Científica"
+        courseName="Sistemas de Informação"
+        onGoToCourseTrails={onGoToCourseTrails}
+      />,
+    );
+
+    expect(await screen.findByText('Trilha de Nivelamento')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /administrar trilhas no curso/i }));
+    expect(onGoToCourseTrails).toHaveBeenCalledTimes(1);
   });
 });

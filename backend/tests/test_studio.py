@@ -543,3 +543,199 @@ def test_course_hierarchy_teachers_multi_discipline_trails_and_safety(client, au
     client.delete(f"/api/v1/builder/subjects/{s_other['id']}", headers=admin)
     del_ok = client.delete(f"/api/v1/builder/degree-programs/{c2_id}", headers=admin)
     assert del_ok.status_code == 200
+
+
+def test_studio_refinements_autosave_conflict_duplicate_validation_versions_and_module_publish(
+    client, auth_helpers
+):
+    """Covers Phases 1-6 refinements:
+    - Mutually exclusive catalog subject counts + trail metrics & subject referenced-trails
+    - Optimistic concurrency 409 VERSION_CONFLICT via expected_updated_at
+    - Module duplication with content vs. structure-only (include_content=False)
+    - Pre-publish validation issues, immutable lesson version history, and module publish
+    """
+    admin_u = auth_helpers.register("refine.admin@duogooses.edu.br", "Admin Refinamento")
+    auth_helpers.set_global_roles(admin_u["user"]["id"], ["platform_admin"])
+    admin = auth_helpers.auth_headers(admin_u["access_token"])
+
+    # 1. Course with 1 published + 1 draft + 1 archived discipline -> mutually exclusive rollups
+    course = client.post(
+        "/api/v1/builder/degree-programs",
+        headers=admin,
+        json={"title": "Engenharia de Dados", "code": "ED", "status": "published"},
+    ).get_json()
+    cid = course["id"]
+
+    s_pub = client.post(
+        "/api/v1/builder/subjects",
+        headers=admin,
+        json={"title": "SQL Avançado", "code": "SQL1", "degree_program_id": cid},
+    ).get_json()
+    client.post(f"/api/v1/content/subject/{s_pub['id']}/publish", headers=admin)
+
+    s_draft = client.post(
+        "/api/v1/builder/subjects",
+        headers=admin,
+        json={"title": "ETL Moderno", "code": "ETL1", "degree_program_id": cid},
+    ).get_json()
+    assert s_draft["status"] == "draft"
+
+    s_arch = client.post(
+        "/api/v1/builder/subjects",
+        headers=admin,
+        json={"title": "Legado BI", "code": "BI0", "degree_program_id": cid},
+    ).get_json()
+    client.post(f"/api/v1/content/subject/{s_arch['id']}/archive", headers=admin)
+
+    cat = client.get("/api/v1/builder/catalog", headers=admin).get_json()
+    c_item = next(d for d in cat["degree_programs"] if d["id"] == cid)
+    assert c_item["subject_count"] == 3
+    assert c_item["published_subject_count"] == 1
+    assert c_item["archived_subject_count"] == 1
+
+    # 2. Module with 2 lessons (1 ready with activity, 1 incomplete without activity)
+    mod = client.post(
+        f"/api/v1/builder/subjects/{s_pub['id']}/modules",
+        headers=admin,
+        json={"title": "Modelagem Relacional"},
+    ).get_json()
+
+    l_ready = client.post(
+        f"/api/v1/builder/modules/{mod['id']}/lessons",
+        headers=admin,
+        json={
+            "title": "Normalização 1FN-3FN",
+            "summary": "Formas normais",
+            "objective": "Normalizar tabelas",
+            "content_html": "<p>Conteúdo sobre normalização.</p>",
+            "estimated_minutes": 12,
+        },
+    ).get_json()
+    l_empty = client.post(
+        f"/api/v1/builder/modules/{mod['id']}/lessons",
+        headers=admin,
+        json={"title": "Rascunho sem atividade", "estimated_minutes": 5},
+    ).get_json()
+
+    act_resp = client.post(
+        f"/api/v1/builder/lessons/{l_ready['id']}/activities",
+        headers=admin,
+        json={
+            "activity_type": "true_false",
+            "prompt": "A 1FN elimina atributos multivalorados.",
+            "content_payload": {"statement": "A 1FN elimina atributos multivalorados."},
+            "answer_key": {"correct": True},
+        },
+    )
+    assert act_resp.status_code == 201
+
+    # 3. Course trail referencing module -> check enriched metrics & subject referenced-trails
+    trail = client.post(
+        "/api/v1/builder/trails",
+        headers=admin,
+        json={"degree_program_id": cid, "title": "Trilha SQL Essencial"},
+    ).get_json()
+    client.post(
+        f"/api/v1/builder/trails/{trail['id']}/items",
+        headers=admin,
+        json={"item_type": "module", "target_id": mod["id"]},
+    )
+    trails_list = client.get(
+        f"/api/v1/builder/trails?degree_program_id={cid}", headers=admin
+    ).get_json()["items"]
+    assert trails_list[0]["subject_count"] == 1
+    assert trails_list[0]["module_count"] == 1
+    assert trails_list[0]["lesson_count"] == 2
+    assert trails_list[0]["estimated_minutes"] == 17
+
+    ref_trails = client.get(
+        f"/api/v1/builder/subjects/{s_pub['id']}/referenced-trails", headers=admin
+    )
+    assert ref_trails.status_code == 200
+    assert any(t["id"] == trail["id"] for t in ref_trails.get_json()["items"])
+
+    # 4. Optimistic concurrency conflict (409 VERSION_CONFLICT)
+    conflict = client.patch(
+        f"/api/v1/builder/lessons/{l_ready['id']}",
+        headers=admin,
+        json={
+            "title": "Tentativa defasada",
+            "expected_updated_at": "2020-01-01T00:00:00Z",
+        },
+    )
+    assert conflict.status_code == 409
+    assert conflict.get_json()["code"] == "VERSION_CONFLICT"
+    assert "server_updated_at" in conflict.get_json()["details"]
+
+    # 5. Module duplication: structure-only vs. with content
+    dup_struct = client.post(
+        "/api/v1/builder/duplicate",
+        headers=admin,
+        json={"entity_type": "module", "id": mod["id"], "include_content": False},
+    )
+    assert dup_struct.status_code == 201
+    dup_struct_id = dup_struct.get_json()["id"]
+
+    dup_full = client.post(
+        "/api/v1/builder/duplicate",
+        headers=admin,
+        json={"entity_type": "module", "id": mod["id"], "include_content": True},
+    )
+    assert dup_full.status_code == 201
+    dup_full_id = dup_full.get_json()["id"]
+
+    tree_full = client.get(f"/api/v1/builder/subjects/{s_pub['id']}", headers=admin).get_json()
+    mods_by_id = {m["id"]: m for m in tree_full["modules"]}
+    struct_lessons = mods_by_id[dup_struct_id]["lessons"]
+    full_lessons = mods_by_id[dup_full_id]["lessons"]
+    assert len(struct_lessons) == 2
+    assert struct_lessons[0]["title"] == "Normalização 1FN-3FN"
+    assert struct_lessons[0]["content_html"] == ""
+    assert len(struct_lessons[0]["activities"]) == 0
+    assert len(full_lessons[0]["activities"]) == 1
+    assert "normalização" in full_lessons[0]["content_html"]
+
+    # 6. Pre-publish validation on incomplete lesson vs. ready lesson
+    val_bad = client.get(f"/api/v1/builder/lessons/{l_empty['id']}/validation", headers=admin)
+    assert val_bad.status_code == 200
+    assert val_bad.get_json()["valid"] is False
+    assert len(val_bad.get_json()["issues"]) >= 1
+
+    pub_bad = client.post(f"/api/v1/content/lesson/{l_empty['id']}/publish", headers=admin)
+    assert pub_bad.status_code == 422
+    assert len(pub_bad.get_json()["details"]["issues"]) >= 1
+
+    # 7. Explicit module publish: publishes ready lesson, skips incomplete lesson cleanly
+    mod_pub = client.post(f"/api/v1/builder/modules/{mod['id']}/publish", headers=admin)
+    assert mod_pub.status_code == 200
+    mp = mod_pub.get_json()
+    assert mp["published_count"] == 1
+    assert mp["skipped_count"] == 1
+    assert l_ready["id"] in mp["published_lesson_ids"]
+    assert mp["skipped"][0]["lesson_id"] == l_empty["id"]
+
+    # 8. Edit published lesson and republish -> version history preserves v1 & v2
+    client.patch(
+        f"/api/v1/builder/lessons/{l_ready['id']}",
+        headers=admin,
+        json={"title": "Normalização 1FN-3FN (v2)"},
+    )
+    vers_before = client.get(
+        f"/api/v1/builder/lessons/{l_ready['id']}/versions", headers=admin
+    ).get_json()
+    assert vers_before["current_version"] == 1
+    assert vers_before["has_unpublished_changes"] is True
+    assert len(vers_before["versions"]) == 1
+
+    pub_v2 = client.post(f"/api/v1/content/lesson/{l_ready['id']}/publish", headers=admin)
+    assert pub_v2.status_code == 200
+    assert pub_v2.get_json()["version_number"] == 2
+
+    vers_after = client.get(
+        f"/api/v1/builder/lessons/{l_ready['id']}/versions", headers=admin
+    ).get_json()
+    assert len(vers_after["versions"]) == 2
+    assert vers_after["versions"][0]["version_number"] == 2
+    assert vers_after["versions"][0]["is_current"] is True
+    assert vers_after["versions"][1]["version_number"] == 1
+    assert vers_after["versions"][1]["is_current"] is False
