@@ -626,7 +626,7 @@ export function ContentBuilderPage() {
 
   if (loading) {
     return (
-      <div className="mx-auto max-w-6xl space-y-4 p-6">
+      <div className="w-full max-w-none space-y-4 p-6">
         <div className="h-14 animate-pulse rounded-2xl bg-slate-200" />
         <div className="h-96 animate-pulse rounded-2xl bg-slate-200" />
       </div>
@@ -634,9 +634,9 @@ export function ContentBuilderPage() {
   }
 
   return (
-    <div className="flex h-[calc(100vh-4rem)] flex-col overflow-hidden bg-[#F7F8F5]">
+    <div className="box-border flex h-[calc(100dvh-57px)] w-full max-w-none min-w-0 flex-1 flex-col overflow-hidden bg-[#F7F8F5]">
       {/* A. FIXED TOP HEADER */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2.5 sm:px-5">
+      <header className="flex w-full max-w-none shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2.5 sm:px-5">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <button
             type="button"
@@ -794,7 +794,7 @@ export function ContentBuilderPage() {
           <button
             type="button"
             onClick={() => {
-              if (window.innerWidth < 1024) {
+              if (window.innerWidth < 1200) {
                 setMobilePropsOpen(true);
               } else {
                 setRightPanelOpen((v) => !v);
@@ -805,19 +805,25 @@ export function ContentBuilderPage() {
             title="Propriedades"
           >
             {rightPanelOpen ? (
-              <PanelRightClose className="hidden h-4 w-4 lg:block" />
+              <PanelRightClose className="hidden h-4 w-4 min-[1200px]:block" />
             ) : (
-              <PanelRightOpen className="hidden h-4 w-4 lg:block" />
+              <PanelRightOpen className="hidden h-4 w-4 min-[1200px]:block" />
             )}
-            <SlidersHorizontal className="h-4 w-4 lg:hidden" />
+            <SlidersHorizontal className="h-4 w-4 min-[1200px]:hidden" />
           </button>
         </div>
       </header>
 
       {/* MAIN 3-PANE WORKSPACE */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div
+        className={`grid min-h-0 w-full max-w-none min-w-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[280px_minmax(0,1fr)] ${
+          rightPanelOpen
+            ? "min-[1200px]:grid-cols-[280px_minmax(0,1fr)_300px]"
+            : "min-[1200px]:grid-cols-[280px_minmax(0,1fr)]"
+        }`}
+      >
         {/* B. LEFT SIDEBAR — CONTENT TREE (Desktop) */}
-        <aside className="hidden w-72 shrink-0 flex-col border-r border-slate-200 bg-white lg:flex xl:w-80">
+        <aside className="hidden min-h-0 min-w-0 flex-col overflow-hidden border-r border-slate-200 bg-white lg:flex">
           {treeLoading || !tree ? (
             <div className="space-y-2 p-4 text-xs text-slate-400">
               {treeLoading ? "Carregando estrutura..." : "Selecione uma disciplina."}
@@ -859,7 +865,7 @@ export function ContentBuilderPage() {
         </aside>
 
         {/* C. CENTER PANEL — EDITOR */}
-        <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-white">
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white">
           {!tree ? (
             <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
               <BookOpen className="mb-3 h-10 w-10 text-slate-300" />
@@ -951,9 +957,9 @@ export function ContentBuilderPage() {
           )}
         </main>
 
-        {/* D. RIGHT SIDEBAR — PROPERTIES (Desktop) */}
+        {/* D. RIGHT SIDEBAR — PROPERTIES (Desktop >= 1200px) */}
         {rightPanelOpen && (
-          <aside className="hidden w-72 shrink-0 flex-col border-l border-slate-200 bg-white xl:flex">
+          <aside className="hidden min-h-0 min-w-0 flex-col overflow-hidden border-l border-slate-200 bg-white min-[1200px]:flex">
             <PropertiesPanel
               tree={tree}
               selected={selectedNode}
@@ -998,11 +1004,11 @@ export function ContentBuilderPage() {
         </Dialog.Portal>
       </Dialog.Root>
 
-      {/* MOBILE PROPERTIES DRAWER */}
+      {/* MOBILE / TABLET PROPERTIES DRAWER */}
       <Dialog.Root open={mobilePropsOpen} onOpenChange={setMobilePropsOpen}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-40 bg-slate-900/40 xl:hidden" />
-          <Dialog.Content className="fixed inset-y-0 right-0 z-50 flex w-80 max-w-[85vw] flex-col bg-white shadow-xl xl:hidden">
+          <Dialog.Overlay className="fixed inset-0 z-40 bg-slate-900/40 min-[1200px]:hidden" />
+          <Dialog.Content className="fixed inset-y-0 right-0 z-50 flex w-80 max-w-[85vw] flex-col bg-white shadow-xl min-[1200px]:hidden">
             <PropertiesPanel
               tree={tree}
               selected={selectedNode}

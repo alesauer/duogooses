@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Outlet } from 'react-router-dom';
+import { Outlet, useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CloudOff, RefreshCw, Zap } from 'lucide-react';
 import { useOnlineStatus } from '@/adapters/connectivity';
@@ -11,6 +11,8 @@ import { StreakWidget } from './learning-ui/GamificationWidgets';
 import { BottomNavigation, ResponsiveSidebar } from './learning-ui/Navigation';
 
 export function AppShell() {
+  const location = useLocation();
+  const isFullWidthStudio = location.pathname.startsWith('/builder');
   const user = useAuthStore((s) => s.user);
   const online = useOnlineStatus();
   const queryClient = useQueryClient();
@@ -51,7 +53,13 @@ export function AppShell() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-30 border-b-2 border-slate-200/90 bg-white/95 px-4 py-2.5 backdrop-blur">
-          <div className="mx-auto flex max-w-5xl items-center justify-between gap-3">
+          <div
+            className={
+              isFullWidthStudio
+                ? 'flex w-full max-w-none items-center justify-between gap-3'
+                : 'mx-auto flex max-w-5xl items-center justify-between gap-3'
+            }
+          >
             <div className="flex items-center gap-2 md:hidden">
               <img src="/icons/icon.svg" alt="" className="h-8 w-8 rounded-xl" />
               <span className="text-lg font-black tracking-tight text-[#58CC02]">{APP_NAME}</span>
@@ -93,7 +101,13 @@ export function AppShell() {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-5 pb-24 md:px-8 md:py-7 md:pb-10">
+        <main
+          className={
+            isFullWidthStudio
+              ? 'flex min-h-0 w-full max-w-none min-w-0 flex-1 flex-col p-0 pb-16 md:pb-0'
+              : 'mx-auto w-full max-w-5xl flex-1 px-4 py-5 pb-24 md:px-8 md:py-7 md:pb-10'
+          }
+        >
           <Outlet />
         </main>
       </div>
