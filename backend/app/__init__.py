@@ -13,12 +13,15 @@ from app.core.errors import (
 )
 from app.extensions import api, cors, db, jwt, limiter
 from app.modules.adaptive.routes import adaptive_blp
+from app.modules.ai_tutor.routes import ai_blp
+from app.modules.analytics.routes import analytics_blp
 from app.modules.auth.routes import auth_blp
 from app.modules.content.routes import content_blp
 from app.modules.gamification.routes import gamification_blp
 from app.modules.health.routes import health_blp
 from app.modules.learning.routes import learning_blp
 from app.modules.organizations.routes import organizations_blp
+from app.modules.sync.routes import sync_blp
 from app.modules.users.routes import users_blp
 
 
@@ -61,6 +64,9 @@ def create_app(config_override: dict[str, Any] | None = None) -> Flask:
     api.register_blueprint(learning_blp)
     api.register_blueprint(gamification_blp)
     api.register_blueprint(adaptive_blp)
+    api.register_blueprint(sync_blp)
+    api.register_blueprint(ai_blp)
+    api.register_blueprint(analytics_blp)
 
     return app
 

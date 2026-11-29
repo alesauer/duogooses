@@ -139,10 +139,12 @@ Fora do primeiro MVP: marketplace público, ligas avançadas, aplicativo publica
 
 - **Fase 0 & 1 (Fundação técnica e ADRs) — CONFIRMADO**:
   - ADRs ADR-001 e ADR-007 a ADR-014 registrados em `docs/15-DECISIONS-ADRS.md`.
-  - Monorepo criado com `backend/` (Flask 3.1, Flask-Smorest/OpenAPI, SQLAlchemy 2, Alembic, PostgreSQL 16, Redis/Celery, Gunicorn, Ruff, Pytest), `frontend/` (React 19, Vite 6, TypeScript strict, Tailwind CSS 4, Radix UI, Motion, dnd-kit, TipTap, KaTeX, Recharts, vite-plugin-pwa, idb, Vitest, ESLint) e `infra/` (Nginx).
-  - `docker-compose.yml`, `docker-compose.dev.yml`, `docker-compose.dokploy.yml`, `.env.example` e CI `.github/workflows/ci.yml` configurados.
-  - Endpoints `/api/v1/health`, `/api/v1/ready` e `/api/v1/openapi.json` validados contra PostgreSQL 16 real.
-- **Próximo**: Fase 2 — Identidade, RBAC, Multi-tenancy e Content Builder completo.
+  - Monorepo criado com `backend/`, `frontend/`, `infra/`, `docker-compose*.yml`, `.env.example` e CI `.github/workflows/ci.yml`.
+- **Fase 2, 3, 4, 5 (backend) e 6 (backend) — CONFIRMADO**:
+  - Migrations `0001_identity_rbac_tenants`, `0002_content_builder`, `0003_learning_engines`, `0004_sync_ai_analytics` validadas (`downgrade base` → `upgrade head`) no PostgreSQL 16.
+  - Módulos completos e testados: `auth`, `users` (LGPD), `organizations` (multi-tenancy + turmas + matrículas), `content` (Content Builder completo + fluxo editorial + versionamento imutável + reorder + duplicação + import/export), `learning` (correção autoritativa dos 6 tipos de atividade), `gamification` (XP ledger idempotente + anti-farming + níveis + streak por timezone + missões + conquistas), `adaptive` (domínio separado de XP + revisão espaçada), `sync` (download offline seguro + `/sync/batch` idempotente com preservação em conflito), `ai_tutor` (abstração de provedor + fallback local gratuito + contabilidade + revisão obrigatória de rascunhos IA), `analytics` (painel docente/institucional) e `cli.py` (`seed-demo` opcional).
+  - 17/17 testes Pytest passando contra PostgreSQL 16 real + Ruff sem erros.
+- **Próximo**: Frontend completo (Design System, `learning-ui`, jornada gamificada do aluno, Content Builder visual com TipTap + dnd-kit + KaTeX + Preview, Painel do Professor com Recharts, PWA offline com IndexedDB) e subida do stack Docker completo.
 
 ## 10. Como retomar em outra máquina
 
