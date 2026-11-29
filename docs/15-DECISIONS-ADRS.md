@@ -129,3 +129,14 @@ Use ADR para decisões que alteram estrutura, dependências centrais, segurança
 - Consequências:
 - Riscos:
 - Referências:
+
+## ADR-015 — Arquitetura Flexível do Studio (Unidades Opcionais, Módulos Diretos e Trilhas Independentes)
+- Status: CONFIRMADO
+- Data: 2026-11-29
+- Contexto: A hierarquia rígida de 5 níveis (`Subject → Unit → LearningPath → Module → Lesson`) exigia cadastros intermediários obrigatórios antes de criar uma lição, reduzindo a produtividade docente.
+- Decisão:
+  - `Module` passa a referenciar diretamente `subject_id` (obrigatório) e `unit_id` (opcional, `ON DELETE SET NULL`), permitindo módulos diretamente na disciplina ou agrupados em unidades opcionais.
+  - `LearningPath` (Trilha de Aprendizagem) deixa de ser nível obrigatório da árvore curricular e passa a ser uma entidade independente com tabela de referência ordenada `learning_path_items` (`item_type = 'module' | 'lesson'`), sem duplicar conteúdo original.
+  - Migration reversível `0006_flexible_modules_trails` preserva todos os IDs e converte vínculos legados `modules.learning_path_id` em entradas de `learning_path_items`.
+  - O frontend `/builder` passa a operar em 4 ambientes full-width focados: Catálogo (`Meu Studio`), Gerenciador de Conteúdo (inspirado em Hotmart/Kiwify), Editor de Lições focado e Trilhas de Aprendizagem independentes.
+- Consequências: criação de aulas em poucos cliques, compatibilidade preservada com dados existentes e trilhas reutilizáveis para o aluno em `/learn`.

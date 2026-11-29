@@ -168,14 +168,25 @@ export function LessonEditorPane({
 
   const otherLessons = useMemo(() => {
     const list: Array<{ id: string; title: string; unitTitle: string }> = [];
+    const seen = new Set<string>();
+    const addMod = (m: { lessons: Array<{ id: string; title: string }> }, groupTitle: string) => {
+      for (const ls of m.lessons) {
+        if (ls.id !== lesson.id && !seen.has(ls.id)) {
+          seen.add(ls.id);
+          list.push({ id: ls.id, title: ls.title, unitTitle: groupTitle });
+        }
+      }
+    };
+    for (const m of tree.modules ?? []) {
+      addMod(m, 'Módulos diretos');
+    }
     for (const u of tree.units) {
+      for (const m of u.modules ?? []) {
+        addMod(m, u.title);
+      }
       for (const p of u.learning_paths) {
         for (const m of p.modules) {
-          for (const ls of m.lessons) {
-            if (ls.id !== lesson.id) {
-              list.push({ id: ls.id, title: ls.title, unitTitle: u.title });
-            }
-          }
+          addMod(m, u.title);
         }
       }
     }
@@ -204,7 +215,7 @@ export function LessonEditorPane({
   ];
 
   return (
-    <div className="mx-auto max-w-4xl space-y-5">
+    <div className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6">
       {/* Top Lesson Header */}
       <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">

@@ -77,6 +77,7 @@ export interface SubjectSummary {
   description: string;
   icon: string;
   accent_color: string;
+  image_url?: string;
   license_type: string;
   is_reusable: boolean;
   status: EditorialStatus;
@@ -155,7 +156,9 @@ export interface AuthorLesson extends StudentLessonNode {
 
 export interface TreeModule<TLesson> {
   id: string;
-  learning_path_id: string;
+  subject_id?: string;
+  unit_id?: string | null;
+  learning_path_id: string | null;
   title: string;
   description: string;
   position: number;
@@ -165,8 +168,8 @@ export interface TreeModule<TLesson> {
 
 export interface TreeLearningPath<TLesson> {
   id: string;
-  unit_id: string;
-  subject_id: string;
+  unit_id: string | null;
+  subject_id: string | null;
   title: string;
   description: string;
   position: number;
@@ -181,12 +184,47 @@ export interface TreeUnit<TLesson> {
   description: string;
   position: number;
   status: string;
+  modules?: TreeModule<TLesson>[];
   learning_paths: TreeLearningPath<TLesson>[];
+}
+
+export interface StudentTrailSummary {
+  id: string;
+  subject_id: string | null;
+  title: string;
+  description: string;
+  image_url: string;
+  objective: string;
+  target_audience: string;
+  difficulty: DifficultyLevel;
+  status: EditorialStatus;
+  position: number;
+  item_count: number;
+}
+
+export interface StudentTrailItem {
+  id: string;
+  item_type: 'module' | 'lesson';
+  position: number;
+  module?: {
+    id: string;
+    title: string;
+    description: string;
+    position: number;
+    lessons: StudentLessonNode[];
+  };
+  lesson?: StudentLessonNode;
+}
+
+export interface StudentTrailDetail extends StudentTrailSummary {
+  items: StudentTrailItem[];
 }
 
 export interface SubjectTree<TLesson = StudentLessonNode> extends SubjectSummary {
   competencies: Competency[];
   units: TreeUnit<TLesson>[];
+  modules?: TreeModule<TLesson>[];
+  trails?: StudentTrailSummary[];
 }
 
 export interface StudentLessonPayload {

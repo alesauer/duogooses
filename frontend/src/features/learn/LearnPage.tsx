@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, CloudOff, Layers } from 'lucide-react';
+import { BookOpen, CloudOff, Layers, Route } from 'lucide-react';
 import { useOnlineStatus } from '@/adapters/connectivity';
 import { api } from '@/api/endpoints';
-import { LearningPath } from '@/components/learning-ui/LearningPath';
+import { LearningPath, LessonNode } from '@/components/learning-ui/LearningPath';
 import { Mascot } from '@/components/learning-ui/Mascot';
 import { Button } from '@/components/ui/Button';
 import { Badge, Card } from '@/components/ui/Card';
@@ -53,6 +53,22 @@ export function LearnPage() {
     queryFn: () => api.getMyProgress(),
     enabled: online,
   });
+
+  const selectedTrailId = searchParams.get('trail') || '';
+
+  const { data: trailsData } = useQuery({
+    queryKey: ['trails', 'published', selectedSubjectId],
+    queryFn: () => api.listStudentTrails(selectedSubjectId),
+    enabled: Boolean(selectedSubjectId) && online,
+  });
+
+  const { data: activeTrailDetail, isLoading: loadingTrail } = useQuery({
+    queryKey: ['trails', 'detail', selectedTrailId],
+    queryFn: () => api.getStudentTrail(selectedTrailId),
+    enabled: Boolean(selectedTrailId) && online,
+  });
+
+  const publishedTrails = useMemo(() => trailsData?.items ?? [], [trailsData?.items]);
 
   const handleToggleDownload = async (lessonId: string, currentlyDownloaded: boolean) => {
     if (!user?.id) return;
@@ -191,7 +207,124 @@ export function LearnPage() {
             })}
           </div>
 
-          {loadingTree || !tree ? (
+          {/* Independent Trails pills (optional curated paths) */}
+          {publishedTrails.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white p-2.5">
+              <span className="inline-flex items-center gap-1.5 px-2 text-xs font-extrabold text-slate-500">
+                <Route className="h-3.5 w-3.5 text-[#58CC02]" /> Percurso:
+              </span>
+              <button
+                type="button"
+                onClick={() => setSearchParams({ subject: selectedSubjectId })}
+                className={`rounded-xl px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                  !selectedTrailId
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                Disciplina completa
+              </button>
+              {publishedTrails.map((t) => {
+                const active = t.id === selectedTrailId;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setSearchParams({ subject: selectedSubjectId, trail: t.id })}
+                    className={`rounded-xl px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                      active
+                        ? 'bg-[#58CC02] text-white'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    {t.title}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {selectedTrailId ? (
+            loadingTrail || !activeTrailDetail ? (
+              <Card className="py-10 text-center text-sm font-bold text-slate-500">
+                Carregando trilha de aprendizagem...
+              </Card>
+            ) : (
+              <div className="space-y-6">
+                <div
+                  className="rounded-3xl p-5 text-white shadow-[0_4px_0_rgba(15,23,42,0.18)]"
+                  style={{ backgroundColor: tree?.accent_color || '#58CC02' }}
+                >
+                  <p className="text-xs font-extrabold uppercase tracking-wider text-white/85">
+                    Trilha de Aprendizagem
+                  </p>
+                  <h2 className="mt-0.5 text-xl font-black">{activeTrailDetail.title}</h2>
+                  {activeTrailDetail.description && (
+                    <p className="mt-1 text-sm font-semibold text-white/90">
+                      {activeTrailDetail.description}
+                    </p>
+                  )}
+                </div>
+
+                {activeTrailDetail.items.length === 0 ? (
+                  <Card className="py-10 text-center text-sm font-bold text-slate-500">
+                    Esta trilha ainda não possui lições publicadas.
+                  </Card>
+                ) : (
+                  <div className="space-y-6">
+                    {activeTrailDetail.items.map((item) => {
+                      if (item.item_type === 'module' && item.module) {
+                        return (
+                          <div key={item.id} className="space-y-4">
+                            <div className="flex items-center gap-3">
+                              <div className="h-0.5 flex-1 bg-slate-200" />
+                              <Badge tone="neutral" className="px-3 py-1 text-xs">
+                                {item.module.title}
+                              </Badge>
+                              <div className="h-0.5 flex-1 bg-slate-200" />
+                            </div>
+                            <div className="flex flex-col items-center gap-6 py-2">
+                              {item.module.lessons.map((ls) => (
+                                <LessonNode
+                                  key={ls.id}
+                                  lesson={ls}
+                                  status={progress?.lessons?.[ls.id]?.status ?? 'not_started'}
+                                  isRecommended={
+                                    progress?.next_recommended_lesson?.lesson_id === ls.id
+                                  }
+                                  offsetClass="translate-x-0"
+                                  isDownloaded={downloadedIds.has(ls.id)}
+                                  onStart={(lid) => navigate(`/lesson/${lid}`)}
+                                  onToggleDownload={handleToggleDownload}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      }
+                      if (item.item_type === 'lesson' && item.lesson) {
+                        const ls = item.lesson;
+                        return (
+                          <div key={item.id} className="flex flex-col items-center py-2">
+                            <LessonNode
+                              lesson={ls}
+                              status={progress?.lessons?.[ls.id]?.status ?? 'not_started'}
+                              isRecommended={progress?.next_recommended_lesson?.lesson_id === ls.id}
+                              offsetClass="translate-x-0"
+                              isDownloaded={downloadedIds.has(ls.id)}
+                              onStart={(lid) => navigate(`/lesson/${lid}`)}
+                              onToggleDownload={handleToggleDownload}
+                            />
+                          </div>
+                        );
+                      }
+                      return null;
+                    })}
+                  </div>
+                )}
+              </div>
+            )
+          ) : loadingTree || !tree ? (
             <Card className="py-10 text-center text-sm font-bold text-slate-500">
               Montando sua trilha...
             </Card>

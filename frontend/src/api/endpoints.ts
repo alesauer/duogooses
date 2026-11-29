@@ -123,6 +123,8 @@ export const api = {
     code?: string;
     description?: string;
     accent_color?: string;
+    image_url?: string;
+    degree_program_id?: string | null;
     organization_id?: string | null;
   }) => apiFetch<SubjectSummary>('/builder/subjects', { method: 'POST', body }),
   builderGetSubjectTree: (subjectId: string) =>
@@ -148,6 +150,8 @@ export const api = {
       `/builder/degree-programs/${degreeId}`,
       { method: 'PATCH', body },
     ),
+  builderDeleteDegreeProgram: (degreeId: string) =>
+    apiFetch<{ message: string }>(`/builder/degree-programs/${degreeId}`, { method: 'DELETE' }),
   builderRestoreSubject: (subjectId: string) =>
     apiFetch<SubjectSummary>(`/builder/subjects/${subjectId}/restore`, { method: 'POST' }),
   builderListTeachers: (orgId?: string | null) =>
@@ -166,12 +170,71 @@ export const api = {
   builderMove: (body: {
     entity_type: 'learning_path' | 'module' | 'lesson';
     id: string;
-    new_parent_id: string;
+    new_parent_id?: string | null;
+    target_type?: 'subject' | 'unit' | 'learning_path' | 'module';
   }) =>
     apiFetch<{ id: string; new_parent_id: string; position: number }>('/builder/move', {
       method: 'POST',
       body,
     }),
+  builderCreateSubjectModule: (
+    subjectId: string,
+    body: { title: string; description?: string; unit_id?: string | null },
+  ) =>
+    apiFetch<{ id: string; subject_id: string; unit_id: string | null; title: string }>(
+      `/builder/subjects/${subjectId}/modules`,
+      { method: 'POST', body },
+    ),
+  builderCreateUnitModule: (unitId: string, body: { title: string; description?: string }) =>
+    apiFetch<{ id: string; subject_id: string; unit_id: string; title: string }>(
+      `/builder/units/${unitId}/modules`,
+      { method: 'POST', body },
+    ),
+  builderListTrails: (subjectId?: string) =>
+    apiFetch<{ items: import('@/features/builder/studioTypes').StudioTrailSummary[] }>(
+      `/builder/trails${subjectId ? `?subject_id=${encodeURIComponent(subjectId)}` : ''}`,
+    ),
+  builderCreateTrail: (body: Record<string, unknown>) =>
+    apiFetch<import('@/features/builder/studioTypes').StudioTrailDetail>('/builder/trails', {
+      method: 'POST',
+      body,
+    }),
+  builderGetTrail: (trailId: string) =>
+    apiFetch<import('@/features/builder/studioTypes').StudioTrailDetail>(
+      `/builder/trails/${trailId}`,
+    ),
+  builderUpdateTrail: (trailId: string, body: Record<string, unknown>) =>
+    apiFetch<import('@/features/builder/studioTypes').StudioTrailDetail>(
+      `/builder/trails/${trailId}`,
+      { method: 'PATCH', body },
+    ),
+  builderDeleteTrail: (trailId: string) =>
+    apiFetch<{ message: string }>(`/builder/trails/${trailId}`, { method: 'DELETE' }),
+  builderAddTrailItem: (trailId: string, body: { item_type: 'module' | 'lesson'; target_id: string }) =>
+    apiFetch<import('@/features/builder/studioTypes').StudioTrailDetail>(
+      `/builder/trails/${trailId}/items`,
+      { method: 'POST', body },
+    ),
+  builderRemoveTrailItem: (trailId: string, itemId: string) =>
+    apiFetch<import('@/features/builder/studioTypes').StudioTrailDetail>(
+      `/builder/trails/${trailId}/items/${itemId}`,
+      { method: 'DELETE' },
+    ),
+  builderReorderTrailItems: (trailId: string, orderedIds: string[]) =>
+    apiFetch<import('@/features/builder/studioTypes').StudioTrailDetail>(
+      `/builder/trails/${trailId}/items/reorder`,
+      { method: 'PUT', body: { ordered_ids: orderedIds } },
+    ),
+  builderGetLessonReferences: (lessonId: string) =>
+    apiFetch<{ lesson_id: string; trails: Array<{ id: string; title: string; status: string }> }>(
+      `/builder/lessons/${lessonId}/references`,
+    ),
+  listStudentTrails: (subjectId?: string) =>
+    apiFetch<{ items: import('@/api/types').StudentTrailSummary[] }>(
+      `/trails${subjectId ? `?subject_id=${encodeURIComponent(subjectId)}` : ''}`,
+    ),
+  getStudentTrail: (trailId: string) =>
+    apiFetch<import('@/api/types').StudentTrailDetail>(`/trails/${trailId}`),
   builderGetLesson: (lessonId: string) =>
     apiFetch<import('@/features/builder/studioTypes').StudioLessonDetail>(
       `/builder/lessons/${lessonId}`,

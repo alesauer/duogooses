@@ -1,100 +1,85 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import * as Dialog from "@radix-ui/react-dialog";
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import * as Dialog from '@radix-ui/react-dialog';
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   AlertCircle,
-  BookOpen,
+  ArrowLeft,
   Check,
-  ChevronDown,
+  ChevronRight,
   Download,
   Eye,
-  FolderKanban,
   Layers,
+  List,
   Loader2,
-  Menu,
-  PanelRightClose,
-  PanelRightOpen,
-  Plus,
+  MoreHorizontal,
+  Route,
   Save,
   Send,
+  Settings,
   SlidersHorizontal,
-  Sparkles,
-  Upload,
   X,
-} from "lucide-react";
+} from 'lucide-react';
 
-import { api } from "@/api/endpoints";
-import type { AuthorActivity } from "@/api/types";
-import { isAdminPublisher, useAuthStore } from "@/stores/authStore";
-import { ActivityFormModal } from "./ActivityFormModal";
-import { CatalogModal } from "./CatalogModal";
-import { ContentTree, type TreeAction } from "./ContentTree";
-import { LessonEditorPane, type LessonDraft } from "./LessonEditorPane";
-import { PropertiesPanel } from "./PropertiesPanel";
+import { api } from '@/api/endpoints';
+import type { AuthorActivity } from '@/api/types';
+import { Badge } from '@/components/ui/Card';
+import { isAdminPublisher, useAuthStore } from '@/stores/authStore';
+import { ActivityFormModal } from './ActivityFormModal';
+import { CatalogModal } from './CatalogModal';
+import { LessonEditorPane, type LessonDraft } from './LessonEditorPane';
+import { PropertiesPanel } from './PropertiesPanel';
+import { StudioCatalogView } from './StudioCatalogView';
+import { SubjectManagerView } from './SubjectManagerView';
+import { TrailsManagerView } from './TrailsManagerView';
 import type {
   LessonTab,
-  SelectedNode,
   StudioCatalog,
   StudioLessonDetail,
+  StudioModule,
   StudioSubjectTree,
-} from "./studioTypes";
-import { useAutosave } from "./useAutosave";
+} from './studioTypes';
+import { useAutosave } from './useAutosave';
 
-type PromptDialogState =
-  | {
-      mode: "create";
-      kind: "unit" | "learning_path" | "module" | "lesson";
-      parentId: string;
-    }
-  | {
-      mode: "rename";
-      kind: "unit" | "learning_path" | "module" | "lesson";
-      id: string;
-      currentTitle: string;
-    }
-  | null;
+type StudioViewMode = 'manager' | 'trails' | 'lesson';
+
+type RenameDialogState = {
+  kind: 'unit' | 'module' | 'lesson';
+  id: string;
+  currentTitle: string;
+} | null;
 
 type DeleteDialogState = {
-  kind: "unit" | "learning_path" | "module" | "lesson" | "activity";
+  kind: 'unit' | 'module' | 'lesson' | 'activity';
   id: string;
   title: string;
+  trailRefs?: Array<{ id: string; title: string; status: string }>;
 } | null;
 
 type MoveDialogState = {
-  kind: "learning_path" | "module" | "lesson";
+  kind: 'module' | 'lesson';
   id: string;
   title: string;
 } | null;
 
-const STATUS_BADGE: Record<string, { label: string; className: string }> = {
-  published: {
-    label: "Publicado",
-    className: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  },
-  in_review: {
-    label: "Em revisão",
-    className: "bg-amber-50 text-amber-700 border-amber-200",
-  },
-  draft: {
-    label: "Rascunho",
-    className: "bg-slate-100 text-slate-600 border-slate-200",
-  },
-  archived: {
-    label: "Arquivado",
-    className: "bg-slate-100 text-slate-500 border-slate-200",
-  },
+const STATUS_BADGE: Record<string, { label: string; tone: 'brand' | 'gold' | 'neutral' | 'coral' }> = {
+  published: { label: 'Publicado', tone: 'brand' },
+  in_review: { label: 'Em revisão', tone: 'gold' },
+  approved: { label: 'Aprovado', tone: 'brand' },
+  draft: { label: 'Rascunho', tone: 'neutral' },
+  archived: { label: 'Arquivado', tone: 'coral' },
 };
 
 function toDraft(lesson: StudioLessonDetail): LessonDraft {
   return {
     title: lesson.title,
-    summary: lesson.summary ?? "",
-    objective: lesson.objective ?? "",
-    content_html: lesson.content_html ?? "",
+    summary: lesson.summary ?? '',
+    objective: lesson.objective ?? '',
+    content_html: lesson.content_html ?? '',
     estimated_minutes: lesson.estimated_minutes ?? 8,
-    difficulty: lesson.difficulty ?? "medium",
+    difficulty: lesson.difficulty ?? 'medium',
     xp_reward: lesson.xp_reward ?? null,
-    availability: lesson.availability ?? "available",
+    availability: lesson.availability ?? 'available',
     available_from: lesson.available_from ?? null,
     learning_objectives: lesson.learning_objectives ?? [],
     prerequisite_ids: lesson.prerequisite_ids ?? [],
@@ -102,169 +87,154 @@ function toDraft(lesson: StudioLessonDetail): LessonDraft {
   };
 }
 
-function findLessonBreadcrumb(
-  tree: StudioSubjectTree | null,
-  lessonId: string
-): string[] {
+function getAllModules(tree: StudioSubjectTree | null): Array<{
+  module: StudioModule;
+  unitTitle: string | null;
+}> {
   if (!tree) return [];
-  for (const unit of tree.units) {
-    for (const path of unit.learning_paths) {
-      for (const mod of path.modules) {
-        if (mod.lessons.some((l) => l.id === lessonId)) {
-          return [tree.title, unit.title, path.title, mod.title];
-        }
+  const out: Array<{ module: StudioModule; unitTitle: string | null }> = [];
+  const seen = new Set<string>();
+  for (const u of tree.units) {
+    const mods =
+      u.modules && u.modules.length > 0 ? u.modules : u.learning_paths.flatMap((p) => p.modules);
+    for (const m of mods) {
+      if (!seen.has(m.id)) {
+        seen.add(m.id);
+        out.push({ module: m, unitTitle: u.title });
       }
+    }
+  }
+  for (const m of tree.modules ?? []) {
+    if (!seen.has(m.id)) {
+      seen.add(m.id);
+      out.push({ module: m, unitTitle: null });
+    }
+  }
+  return out;
+}
+
+function findLessonBreadcrumb(tree: StudioSubjectTree | null, lessonId: string): string[] {
+  if (!tree) return [];
+  for (const { module, unitTitle } of getAllModules(tree)) {
+    if (module.lessons.some((l) => l.id === lessonId)) {
+      return unitTitle ? [tree.title, unitTitle, module.title] : [tree.title, module.title];
     }
   }
   return [tree.title];
 }
 
-function findFirstLessonId(tree: StudioSubjectTree | null): string | null {
-  if (!tree) return null;
-  for (const unit of tree.units) {
-    for (const path of unit.learning_paths) {
-      for (const mod of path.modules) {
-        if (mod.lessons.length > 0) {
-          return mod.lessons[0].id;
-        }
-      }
-    }
-  }
-  return null;
-}
-
 export function ContentBuilderPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const user = useAuthStore((s) => s.user);
   const canPublish = isAdminPublisher(user);
 
-  // Catalog & selection
-  const [catalog, setCatalog] = useState<StudioCatalog>({
-    degree_programs: [],
-    subjects: [],
-  });
-  const [selectedProgramId, setSelectedProgramId] = useState<string>("");
-  const [selectedSubjectId, setSelectedSubjectId] = useState<string>("");
+  const selectedSubjectId = searchParams.get('subject') || '';
+  const viewParam = (searchParams.get('view') as StudioViewMode | null) || 'manager';
+  const selectedLessonId = searchParams.get('lesson') || '';
 
-  // Tree & active lesson
+  // Catalog & active subject tree
+  const [catalog, setCatalog] = useState<StudioCatalog>({ degree_programs: [], subjects: [] });
+  const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [tree, setTree] = useState<StudioSubjectTree | null>(null);
-  const [selectedNode, setSelectedNode] = useState<SelectedNode | null>(null);
+  const [treeLoading, setTreeLoading] = useState(false);
+
+  // Active lesson editor state
   const [activeLesson, setActiveLesson] = useState<StudioLessonDetail | null>(null);
   const [draft, setDraft] = useState<LessonDraft | null>(null);
   const [dirty, setDirty] = useState(false);
-  const [activeTab, setActiveTab] = useState<LessonTab>("content");
+  const [activeTab, setActiveTab] = useState<LessonTab>('content');
   const [lessonLoading, setLessonLoading] = useState(false);
 
-  // UI state
-  const [loading, setLoading] = useState(true);
-  const [treeLoading, setTreeLoading] = useState(false);
-  const [rightPanelOpen, setRightPanelOpen] = useState(true);
-  const [mobileTreeOpen, setMobileTreeOpen] = useState(false);
-  const [mobilePropsOpen, setMobilePropsOpen] = useState(false);
-  const [catalogOpen, setCatalogOpen] = useState(false);
-
-  // Modals
-  const [promptDialog, setPromptDialog] = useState<PromptDialogState>(null);
-  const [promptTitle, setPromptTitle] = useState("");
+  // Drawers & Modals (side panels closed by default for focused workspace!)
+  const [lessonNavDrawerOpen, setLessonNavDrawerOpen] = useState(false);
+  const [propsDrawerOpen, setPropsDrawerOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [renameDialog, setRenameDialog] = useState<RenameDialogState>(null);
+  const [renameTitle, setRenameTitle] = useState('');
   const [deleteDialog, setDeleteDialog] = useState<DeleteDialogState>(null);
   const [moveDialog, setMoveDialog] = useState<MoveDialogState>(null);
-  const [moveTargetId, setMoveTargetId] = useState("");
+  const [moveTargetValue, setMoveTargetValue] = useState('');
   const [activityModal, setActivityModal] = useState<{
     open: boolean;
     initial: (AuthorActivity & { xp_reward?: number | null }) | null;
   }>({ open: false, initial: null });
 
-  // Feedback
-  const [toast, setToast] = useState<{ message: string; tone: "success" | "error" } | null>(
-    null
-  );
   const [aiLoading, setAiLoading] = useState(false);
-  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
 
-  const showToast = useCallback((message: string, tone: "success" | "error" = "success") => {
+  const showToast = useCallback((message: string, tone: 'success' | 'error' = 'success') => {
     setToast({ message, tone });
     window.setTimeout(() => {
       setToast((prev) => (prev?.message === message ? null : prev));
     }, 3500);
   }, []);
 
-  const activeSubjects = useMemo(
-    () =>
-      catalog.subjects.filter(
-        (s) => s.status !== "archived" && (!selectedProgramId || s.degree_program_id === selectedProgramId)
-      ),
-    [catalog.subjects, selectedProgramId]
+  // Navigation helpers via URL search params
+  const goToCatalog = useCallback(() => {
+    setSearchParams({});
+  }, [setSearchParams]);
+
+  const goToSubject = useCallback(
+    (subjectId: string, view: 'manager' | 'trails' = 'manager') => {
+      setSearchParams({ subject: subjectId, view });
+    },
+    [setSearchParams],
   );
 
-  // Load catalog
-  const loadCatalog = useCallback(
-    async (preferredSubjectId?: string) => {
-      try {
-        const cat = await api.builderGetCatalog();
-        setCatalog(cat);
-        const nonArchived = cat.subjects.filter((s) => s.status !== "archived");
-        const target =
-          (preferredSubjectId && nonArchived.find((s) => s.id === preferredSubjectId)) ||
-          nonArchived[0] ||
-          null;
-        if (target) {
-          setSelectedSubjectId(target.id);
-          setSelectedProgramId(target.degree_program_id ?? "");
-        } else if (cat.degree_programs.length > 0) {
-          setSelectedProgramId(cat.degree_programs[0].id);
-          setSelectedSubjectId("");
-        }
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : "Erro ao carregar catálogo.", "error");
-      } finally {
-        setLoading(false);
-      }
+  const goToLesson = useCallback(
+    (subjectId: string, lessonId: string) => {
+      setActiveTab('content');
+      setSearchParams({ subject: subjectId, view: 'lesson', lesson: lessonId });
     },
-    [showToast]
+    [setSearchParams],
   );
+
+  // Load Catalog
+  const loadCatalog = useCallback(async () => {
+    try {
+      const cat = await api.builderGetCatalog();
+      setCatalog(cat);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao carregar catálogo.', 'error');
+    } finally {
+      setLoadingCatalog(false);
+    }
+  }, [showToast]);
 
   useEffect(() => {
     void loadCatalog();
   }, [loadCatalog]);
 
-  // Load light tree when subject changes
+  // Load light subject tree when a subject is opened
   const loadTree = useCallback(
-    async (subjectId: string, preserveSelection = true) => {
+    async (subjectId: string) => {
       if (!subjectId) {
         setTree(null);
-        setSelectedNode(null);
-        setActiveLesson(null);
-        setDraft(null);
         return;
       }
       setTreeLoading(true);
       try {
         const data = await api.builderGetLightTree(subjectId);
         setTree(data);
-        if (!preserveSelection) {
-          const firstLessonId = findFirstLessonId(data);
-          if (firstLessonId) {
-            setSelectedNode({ kind: "lesson", id: firstLessonId });
-          } else {
-            setSelectedNode({ kind: "subject", id: data.id });
-          }
-        }
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "Erro ao carregar estrutura.", "error");
+        showToast(err instanceof Error ? err.message : 'Erro ao carregar disciplina.', 'error');
       } finally {
         setTreeLoading(false);
       }
     },
-    [showToast]
+    [showToast],
   );
 
   useEffect(() => {
     if (selectedSubjectId) {
-      void loadTree(selectedSubjectId, false);
+      void loadTree(selectedSubjectId);
+    } else {
+      setTree(null);
     }
   }, [selectedSubjectId, loadTree]);
 
-  // Load full lesson when a lesson node is selected
+  // Load full lesson detail when in lesson view
   const loadLesson = useCallback(
     async (lessonId: string) => {
       setLessonLoading(true);
@@ -274,25 +244,25 @@ export function ContentBuilderPage() {
         setDraft(toDraft(detail));
         setDirty(false);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "Erro ao carregar lição.", "error");
+        showToast(err instanceof Error ? err.message : 'Erro ao carregar lição.', 'error');
       } finally {
         setLessonLoading(false);
       }
     },
-    [showToast]
+    [showToast],
   );
 
   useEffect(() => {
-    if (selectedNode?.kind === "lesson") {
-      void loadLesson(selectedNode.id);
+    if (viewParam === 'lesson' && selectedLessonId) {
+      void loadLesson(selectedLessonId);
     } else {
       setActiveLesson(null);
       setDraft(null);
       setDirty(false);
     }
-  }, [selectedNode, loadLesson]);
+  }, [viewParam, selectedLessonId, loadLesson]);
 
-  // Autosave
+  // Autosave for active lesson
   const handlePersistLesson = useCallback(
     async (currentDraft: LessonDraft | null) => {
       if (!currentDraft || !activeLesson) return;
@@ -312,39 +282,14 @@ export function ContentBuilderPage() {
       });
       setDirty(false);
       setActiveLesson((prev) => (prev ? { ...prev, ...updated } : prev));
-      setTree((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          units: prev.units.map((u) => ({
-            ...u,
-            learning_paths: u.learning_paths.map((p) => ({
-              ...p,
-              modules: p.modules.map((m) => ({
-                ...m,
-                lessons: m.lessons.map((l) =>
-                  l.id === updated.id
-                    ? {
-                        ...l,
-                        title: currentDraft.title,
-                        summary: currentDraft.summary,
-                        estimated_minutes: currentDraft.estimated_minutes,
-                        difficulty: currentDraft.difficulty,
-                        availability: currentDraft.availability,
-                        has_content: Boolean(currentDraft.content_html?.trim()),
-                      }
-                    : l
-                ),
-              })),
-            })),
-          })),
-        };
-      });
+      if (selectedSubjectId) {
+        void loadTree(selectedSubjectId);
+      }
     },
-    [activeLesson]
+    [activeLesson, selectedSubjectId, loadTree],
   );
 
-  const { status: saveStatus, flush: flushSave, setStatus: setSaveStatus } = useAutosave<LessonDraft | null>({
+  const { status: saveStatus, flush: flushSave } = useAutosave<LessonDraft | null>({
     value: draft,
     dirty,
     delayMs: 1200,
@@ -356,215 +301,233 @@ export function ContentBuilderPage() {
     setDirty(true);
   }, []);
 
-  // Keyboard shortcut Ctrl/Cmd + S
+  // Ctrl/Cmd + S shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void flushSave();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, [flushSave]);
 
-  const breadcrumb = useMemo(
+  const courseName = useMemo(() => {
+    if (!tree?.degree_program_id) return null;
+    return catalog.degree_programs.find((d) => d.id === tree.degree_program_id)?.title ?? null;
+  }, [tree, catalog.degree_programs]);
+
+  const allModules = useMemo(() => getAllModules(tree), [tree]);
+
+  const lessonBreadcrumb = useMemo(
     () => (activeLesson ? findLessonBreadcrumb(tree, activeLesson.id) : []),
-    [tree, activeLesson]
+    [tree, activeLesson],
   );
 
-  // Tree actions dispatcher
-  const handleTreeAction = useCallback(
-    async (action: TreeAction) => {
-      if (action.type === "select") {
-        setSelectedNode(action.node);
-        if (action.node.kind === "lesson") setMobileTreeOpen(false);
-        return;
-      }
-      if (action.type === "add") {
-        setPromptTitle("");
-        setPromptDialog({ mode: "create", kind: action.kind, parentId: action.parentId });
-        return;
-      }
-      if (action.type === "rename") {
-        setPromptTitle(action.title);
-        setPromptDialog({
-          mode: "rename",
-          kind: action.kind,
-          id: action.id,
-          currentTitle: action.title,
-        });
-        return;
-      }
-      if (action.type === "duplicate") {
-        try {
-          await api.builderDuplicate(action.kind, action.id);
-          if (selectedSubjectId) await loadTree(selectedSubjectId, true);
-          showToast("Elemento duplicado.");
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : "Erro ao duplicar.", "error");
-        }
-        return;
-      }
-      if (action.type === "move") {
-        setMoveTargetId("");
-        setMoveDialog({ kind: action.kind, id: action.id, title: action.title });
-        return;
-      }
-      if (action.type === "delete") {
-        setDeleteDialog({ kind: action.kind, id: action.id, title: action.title });
-        return;
-      }
-      if (action.type === "reorder") {
-        try {
-          await api.builderReorder({
-            entity_type: action.entityType,
-            parent_id: action.parentId,
-            ordered_ids: action.orderedIds,
-          });
-          if (selectedSubjectId) await loadTree(selectedSubjectId, true);
-        } catch (err) {
-          showToast(err instanceof Error ? err.message : "Erro ao reordenar.", "error");
-        }
-      }
-    },
-    [loadTree, selectedSubjectId, showToast]
-  );
+  // Manager CRUD handlers
+  const handleCreateUnit = async (title: string) => {
+    if (!tree) return;
+    await api.builderCreateUnit(tree.id, { title });
+    await loadTree(tree.id);
+    showToast('Unidade criada.');
+  };
 
-  const handleSubmitPrompt = async (e: React.FormEvent) => {
+  const handleCreateModule = async (title: string, unitId?: string | null) => {
+    if (!tree) return;
+    if (unitId) {
+      await api.builderCreateUnitModule(unitId, { title });
+    } else {
+      await api.builderCreateSubjectModule(tree.id, { title });
+    }
+    await loadTree(tree.id);
+    showToast('Módulo criado.');
+  };
+
+  const handleCreateLesson = async (moduleId: string, title: string) => {
+    if (!tree) return;
+    await api.builderCreateLesson(moduleId, {
+      title,
+      summary: '',
+      content_html: '',
+      estimated_minutes: 8,
+    });
+    await loadTree(tree.id);
+    showToast('Lição criada.');
+  };
+
+  const handleSubmitRename = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!promptDialog || !promptTitle.trim()) return;
-    const title = promptTitle.trim();
+    if (!renameDialog || !renameTitle.trim() || !tree) return;
+    const title = renameTitle.trim();
     try {
-      if (promptDialog.mode === "create") {
-        if (promptDialog.kind === "unit") {
-          const created = await api.builderCreateUnit(promptDialog.parentId, { title });
-          setSelectedNode({ kind: "unit", id: created.id });
-        } else if (promptDialog.kind === "learning_path") {
-          const created = await api.builderCreatePath(promptDialog.parentId, { title });
-          setSelectedNode({ kind: "learning_path", id: created.id });
-        } else if (promptDialog.kind === "module") {
-          const created = await api.builderCreateModule(promptDialog.parentId, { title });
-          setSelectedNode({ kind: "module", id: created.id });
-        } else if (promptDialog.kind === "lesson") {
-          const created = await api.builderCreateLesson(promptDialog.parentId, {
-            title,
-            summary: "",
-            content_html: "",
-            estimated_minutes: 8,
-          });
-          setSelectedNode({ kind: "lesson", id: created.id });
+      if (renameDialog.kind === 'unit') await api.builderUpdateUnit(renameDialog.id, { title });
+      if (renameDialog.kind === 'module') await api.builderUpdateModule(renameDialog.id, { title });
+      if (renameDialog.kind === 'lesson') {
+        await api.builderUpdateLesson(renameDialog.id, { title });
+        if (activeLesson?.id === renameDialog.id) {
+          setDraft((prev) => (prev ? { ...prev, title } : prev));
         }
-        showToast("Elemento criado.");
-      } else {
-        if (promptDialog.kind === "unit") await api.builderUpdateUnit(promptDialog.id, { title });
-        if (promptDialog.kind === "learning_path") await api.builderUpdatePath(promptDialog.id, { title });
-        if (promptDialog.kind === "module") await api.builderUpdateModule(promptDialog.id, { title });
-        if (promptDialog.kind === "lesson") {
-          await api.builderUpdateLesson(promptDialog.id, { title });
-          if (activeLesson?.id === promptDialog.id) {
-            setDraft((prev) => (prev ? { ...prev, title } : prev));
-          }
-        }
-        showToast("Nome atualizado.");
       }
-      setPromptDialog(null);
-      if (selectedSubjectId) await loadTree(selectedSubjectId, true);
+      setRenameDialog(null);
+      await loadTree(tree.id);
+      showToast('Nome atualizado.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Erro ao salvar.", "error");
+      showToast(err instanceof Error ? err.message : 'Erro ao renomear.', 'error');
     }
   };
 
-  const handleConfirmDelete = async () => {
-    if (!deleteDialog) return;
+  const handleDuplicate = async (kind: 'unit' | 'module' | 'lesson', id: string) => {
+    if (!tree) return;
     try {
-      if (deleteDialog.kind === "unit") await api.builderDeleteUnit(deleteDialog.id);
-      if (deleteDialog.kind === "learning_path") await api.builderDeletePath(deleteDialog.id);
-      if (deleteDialog.kind === "module") await api.builderDeleteModule(deleteDialog.id);
-      if (deleteDialog.kind === "lesson") await api.builderDeleteLesson(deleteDialog.id);
-      if (deleteDialog.kind === "activity") await api.builderDeleteActivity(deleteDialog.id);
-
-      if (selectedNode?.id === deleteDialog.id) {
-        setSelectedNode(tree ? { kind: "subject", id: tree.id } : null);
-      }
-      if (deleteDialog.kind === "activity" && activeLesson) {
-        await loadLesson(activeLesson.id);
-      }
-      if (selectedSubjectId) await loadTree(selectedSubjectId, true);
-      setDeleteDialog(null);
-      showToast("Elemento excluído.");
+      await api.builderDuplicate(kind, id);
+      await loadTree(tree.id);
+      showToast('Elemento duplicado.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Erro ao excluir.", "error");
+      showToast(err instanceof Error ? err.message : 'Erro ao duplicar.', 'error');
+    }
+  };
+
+  const handleRequestDelete = async (
+    kind: 'unit' | 'module' | 'lesson' | 'activity',
+    id: string,
+    title: string,
+  ) => {
+    let trailRefs: Array<{ id: string; title: string; status: string }> | undefined;
+    if (kind === 'lesson') {
+      try {
+        const res = await api.builderGetLessonReferences(id);
+        trailRefs = res.trails;
+      } catch {
+        trailRefs = undefined;
+      }
+    }
+    setDeleteDialog({ kind, id, title, trailRefs });
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteDialog || !tree) return;
+    try {
+      if (deleteDialog.kind === 'unit') await api.builderDeleteUnit(deleteDialog.id);
+      if (deleteDialog.kind === 'module') await api.builderDeleteModule(deleteDialog.id);
+      if (deleteDialog.kind === 'lesson') await api.builderDeleteLesson(deleteDialog.id);
+      if (deleteDialog.kind === 'activity') await api.builderDeleteActivity(deleteDialog.id);
+
+      if (deleteDialog.kind === 'activity' && activeLesson) {
+        await loadLesson(activeLesson.id);
+      } else if (deleteDialog.kind === 'lesson' && selectedLessonId === deleteDialog.id) {
+        goToSubject(tree.id, 'manager');
+      }
+      await loadTree(tree.id);
+      setDeleteDialog(null);
+      showToast('Elemento excluído.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao excluir.', 'error');
+    }
+  };
+
+  const handleReorder = async (
+    entityType: 'unit' | 'module' | 'lesson',
+    parentId: string,
+    orderedIds: string[],
+  ) => {
+    if (!tree) return;
+    try {
+      await api.builderReorder({ entity_type: entityType, parent_id: parentId, ordered_ids: orderedIds });
+      await loadTree(tree.id);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao reordenar.', 'error');
     }
   };
 
   const handleSubmitMove = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!moveDialog || !moveTargetId) {
+    if (!moveDialog || !moveTargetValue || !tree) {
       setMoveDialog(null);
       return;
     }
     try {
-      await api.builderMove({
-        entity_type: moveDialog.kind,
-        id: moveDialog.id,
-        new_parent_id: moveTargetId,
-      });
-      if (selectedSubjectId) await loadTree(selectedSubjectId, true);
+      if (moveDialog.kind === 'module') {
+        if (moveTargetValue === '__ROOT__') {
+          await api.builderMove({
+            entity_type: 'module',
+            id: moveDialog.id,
+            new_parent_id: tree.id,
+            target_type: 'subject',
+          });
+        } else {
+          await api.builderMove({
+            entity_type: 'module',
+            id: moveDialog.id,
+            new_parent_id: moveTargetValue,
+            target_type: 'unit',
+          });
+        }
+      } else {
+        await api.builderMove({
+          entity_type: 'lesson',
+          id: moveDialog.id,
+          new_parent_id: moveTargetValue,
+          target_type: 'module',
+        });
+      }
+      await loadTree(tree.id);
       setMoveDialog(null);
-      showToast("Elemento movido.");
+      showToast('Elemento movido.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Erro ao mover.", "error");
+      showToast(err instanceof Error ? err.message : 'Erro ao mover.', 'error');
     }
   };
 
+  // Activity handlers
   const handleSaveActivity = async (payload: Record<string, unknown>, activityId?: string) => {
-    if (!activeLesson) return;
+    if (!activeLesson || !tree) return;
     if (activityId) {
       await api.builderUpdateActivity(activityId, payload);
-      showToast("Atividade atualizada.");
+      showToast('Atividade atualizada.');
     } else {
       await api.builderCreateActivity(activeLesson.id, payload);
-      showToast("Atividade criada.");
+      showToast('Atividade criada.');
     }
     await loadLesson(activeLesson.id);
-    if (selectedSubjectId) await loadTree(selectedSubjectId, true);
+    await loadTree(tree.id);
   };
 
   const handleAISuggest = async () => {
-    if (!activeLesson || !draft) return;
+    if (!activeLesson || !draft || !tree) return;
     setAiLoading(true);
     try {
       const res = await api.suggestActivitiesWithAI({
         lesson_id: activeLesson.id,
         topic: draft.title,
-        activity_type: "multiple_choice",
+        activity_type: 'multiple_choice',
         count: 2,
         save_as_drafts: true,
       });
       await loadLesson(activeLesson.id);
-      if (selectedSubjectId) await loadTree(selectedSubjectId, true);
+      await loadTree(tree.id);
       showToast(`${res.suggestions.length} atividades sugeridas adicionadas.`);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "IA indisponível no momento.", "error");
+      showToast(err instanceof Error ? err.message : 'IA indisponível no momento.', 'error');
     } finally {
       setAiLoading(false);
     }
   };
 
-  const handlePublish = async () => {
+  // Editorial publish / submit
+  const handlePublish = async (target: 'subject' | 'lesson') => {
     if (!tree) return;
-    await flushSave();
-    const targetType = activeLesson ? "lesson" : "subject";
-    const targetId = activeLesson ? activeLesson.id : tree.id;
-    const action = canPublish ? "publish" : "submit-review";
+    if (target === 'lesson') await flushSave();
+    const targetId = target === 'lesson' && activeLesson ? activeLesson.id : tree.id;
+    const action = canPublish ? 'publish' : 'submit-review';
     try {
-      await api.editorialAction(targetType, targetId, action);
-      if (activeLesson) await loadLesson(activeLesson.id);
-      if (selectedSubjectId) await loadTree(selectedSubjectId, true);
-      showToast(canPublish ? "Conteúdo publicado!" : "Enviado para revisão.");
+      await api.editorialAction(target, targetId, action);
+      if (target === 'lesson' && activeLesson) await loadLesson(activeLesson.id);
+      await loadTree(tree.id);
+      await loadCatalog();
+      showToast(canPublish ? 'Conteúdo publicado!' : 'Enviado para revisão.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Erro ao publicar.", "error");
+      showToast(err instanceof Error ? err.message : 'Erro ao publicar.', 'error');
     }
   };
 
@@ -572,322 +535,185 @@ export function ContentBuilderPage() {
     if (!tree) return;
     try {
       const data = await api.builderExportSubject(tree.id);
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
+      const a = document.createElement('a');
       a.href = url;
-      a.download = `${tree.code.toLowerCase()}-studio.json`;
+      a.download = `${(tree.code || tree.slug).toLowerCase()}-studio.json`;
       a.click();
       URL.revokeObjectURL(url);
-      showToast("Disciplina exportada.");
+      showToast('Disciplina exportada em JSON.');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Erro ao exportar.", "error");
+      showToast(err instanceof Error ? err.message : 'Erro ao exportar.', 'error');
     }
   };
 
-  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const text = await file.text();
-      const json = JSON.parse(text) as Record<string, unknown>;
-      const res = await api.builderImportSubject(json);
-      await loadCatalog(res.id);
-      showToast("Disciplina importada com sucesso.");
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Arquivo JSON inválido.", "error");
-    } finally {
-      e.target.value = "";
-    }
-  };
-
-  const moveTargets = useMemo(() => {
-    if (!tree || !moveDialog) return [];
-    if (moveDialog.kind === "learning_path") {
-      return tree.units.map((u) => ({ id: u.id, label: u.title }));
-    }
-    if (moveDialog.kind === "module") {
-      return tree.units.flatMap((u) =>
-        u.learning_paths.map((p) => ({ id: p.id, label: `${u.title} › ${p.title}` }))
-      );
-    }
-    return tree.units.flatMap((u) =>
-      u.learning_paths.flatMap((p) =>
-        p.modules.map((m) => ({
-          id: m.id,
-          label: `${u.title} › ${p.title} › ${m.title}`,
-        }))
-      )
-    );
-  }, [tree, moveDialog]);
-
-  const activeStatusKey = activeLesson?.status ?? tree?.status ?? "draft";
-  const statusInfo = STATUS_BADGE[activeStatusKey] ?? STATUS_BADGE.draft;
-
-  if (loading) {
+  if (loadingCatalog) {
     return (
-      <div className="w-full max-w-none space-y-4 p-6">
+      <div className="w-full space-y-4 p-6">
         <div className="h-14 animate-pulse rounded-2xl bg-slate-200" />
-        <div className="h-96 animate-pulse rounded-2xl bg-slate-200" />
+        <div className="h-80 animate-pulse rounded-2xl bg-slate-200" />
       </div>
     );
   }
 
-  return (
-    <div className="box-border flex h-[calc(100dvh-57px)] w-full max-w-none min-w-0 flex-1 flex-col overflow-hidden bg-[#F7F8F5]">
-      {/* A. FIXED TOP HEADER */}
-      <header className="flex w-full max-w-none shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2.5 sm:px-5">
-        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
-          <button
-            type="button"
-            onClick={() => setMobileTreeOpen(true)}
-            className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50 lg:hidden"
-            aria-label="Abrir árvore de conteúdo"
+  // =========================================================================
+  // AMBIENTE 1: CATÁLOGO — MEU STUDIO (default when no subject is selected)
+  // =========================================================================
+  if (!selectedSubjectId) {
+    return (
+      <div className="box-border flex h-[calc(100dvh-57px)] w-full max-w-none min-w-0 flex-1 flex-col overflow-hidden bg-[#F7F8F5]">
+        <StudioCatalogView
+          catalog={catalog}
+          canPublish={canPublish}
+          onOpenSubject={(id, view = 'manager') => goToSubject(id, view)}
+          onRefresh={loadCatalog}
+          onNotify={showToast}
+        />
+        {toast && (
+          <div
+            role="status"
+            className={`fixed bottom-4 right-4 z-50 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-lg ${
+              toast.tone === 'error' ? 'bg-rose-600' : 'bg-slate-900'
+            }`}
           >
-            <Menu className="h-4 w-4" />
-          </button>
-
-          <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#58CC02] text-white shadow-sm">
-              <Layers className="h-4 w-4" />
-            </div>
-            <div className="hidden sm:block">
-              <h1 className="text-sm font-bold leading-tight text-slate-900">
-                Studio de Conteúdo
-              </h1>
-              <p className="text-[11px] text-slate-400">Autoria de cursos</p>
-            </div>
+            {toast.message}
           </div>
+        )}
+      </div>
+    );
+  }
 
-          <div className="hidden h-5 w-px bg-slate-200 sm:block" />
-
-          {/* Course selector */}
-          <div className="relative hidden md:block">
-            <select
-              value={selectedProgramId}
-              onChange={(e) => {
-                const nextProg = e.target.value;
-                setSelectedProgramId(nextProg);
-                const firstSubj = catalog.subjects.find(
-                  (s) => s.status !== "archived" && (!nextProg || s.degree_program_id === nextProg)
-                );
-                if (firstSubj) setSelectedSubjectId(firstSubj.id);
-              }}
-              aria-label="Selecionar curso"
-              className="h-8 max-w-[160px] appearance-none rounded-lg border border-slate-200 bg-slate-50 pl-2.5 pr-7 text-xs font-semibold text-slate-700 focus:border-[#58CC02] focus:outline-none"
-            >
-              <option value="">Todos os cursos</option>
-              {catalog.degree_programs.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.title}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="pointer-events-none absolute right-2 top-2 h-4 w-4 text-slate-400" />
-          </div>
-
-          {/* Subject selector */}
-          <div className="relative">
-            <select
-              value={selectedSubjectId}
-              onChange={(e) => {
-                setSaveStatus("idle");
-                setSelectedSubjectId(e.target.value);
-              }}
-              aria-label="Selecionar disciplina"
-              className="h-8 max-w-[170px] appearance-none rounded-lg border border-slate-200 bg-white pl-2.5 pr-7 text-xs font-bold text-slate-900 focus:border-[#58CC02] focus:outline-none sm:max-w-[220px]"
-            >
-              {activeSubjects.length === 0 ? (
-                <option value="">Nenhuma disciplina</option>
-              ) : (
-                activeSubjects.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.code} · {s.title}
-                  </option>
-                ))
-              )}
-            </select>
-            <ChevronDown className="pointer-events-none absolute right-2 top-2 h-4 w-4 text-slate-400" />
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setCatalogOpen(true)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            title="Gerenciar cursos e disciplinas"
-          >
-            <FolderKanban className="h-3.5 w-3.5 text-slate-500" />
-            <span className="hidden xl:inline">Catálogo</span>
-          </button>
-        </div>
-
-        {/* Right actions */}
-        <div className="flex items-center gap-1.5 sm:gap-2">
-          <span
-            className={`hidden rounded-full border px-2.5 py-0.5 text-[11px] font-bold sm:inline-flex ${statusInfo.className}`}
-          >
-            {statusInfo.label}
-          </span>
-
-          <span
-            className="hidden items-center gap-1 text-xs font-medium text-slate-500 md:inline-flex"
-            aria-live="polite"
-          >
-            {saveStatus === "saving" && (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" />
-                Salvando...
-              </>
-            )}
-            {saveStatus === "saved" && (
-              <>
-                <Check className="h-3.5 w-3.5 text-emerald-600" />
-                Salvo
-              </>
-            )}
-            {dirty && saveStatus !== "saving" && (
-              <span className="text-amber-600">Alterações pendentes</span>
-            )}
-            {saveStatus === "error" && (
-              <span className="inline-flex items-center gap-1 text-rose-600">
-                <AlertCircle className="h-3.5 w-3.5" />
-                Erro ao salvar
-              </span>
-            )}
-          </span>
-
-          {activeLesson && (
+  // =========================================================================
+  // AMBIENTE 3: EDITOR DE LIÇÕES (Focused Full-Width Workspace)
+  // =========================================================================
+  if (viewParam === 'lesson' && selectedLessonId) {
+    const lessonStatus = STATUS_BADGE[activeLesson?.status ?? 'draft'] ?? STATUS_BADGE.draft;
+    return (
+      <div className="box-border flex h-[calc(100dvh-57px)] w-full max-w-none min-w-0 flex-1 flex-col overflow-hidden bg-[#F7F8F5]">
+        {/* Editor Header */}
+        <header className="flex w-full shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
-              onClick={() => navigate(`/lesson/${activeLesson.id}?preview=1`)}
-              className="hidden h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 sm:inline-flex"
-              title="Visualizar como aluno"
+              onClick={async () => {
+                await flushSave();
+                goToSubject(selectedSubjectId, 'manager');
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
-              <Eye className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">Visualizar</span>
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Estrutura</span>
             </button>
-          )}
 
-          {activeLesson && (
+            <button
+              type="button"
+              onClick={() => setLessonNavDrawerOpen(true)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              title="Trocar de lição"
+            >
+              <List className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Lições</span>
+            </button>
+
+            <div className="hidden h-5 w-px bg-slate-200 sm:block" />
+
+            <div className="min-w-0">
+              <div className="hidden items-center gap-1 text-[11px] font-semibold text-slate-400 md:flex">
+                {lessonBreadcrumb.map((part, idx) => (
+                  <span key={`${part}-${idx}`} className="inline-flex items-center gap-1">
+                    {idx > 0 && <ChevronRight className="h-3 w-3" />}
+                    <span className="max-w-[160px] truncate">{part}</span>
+                  </span>
+                ))}
+              </div>
+              <h1 className="max-w-[200px] truncate text-sm font-black text-slate-900 sm:max-w-[340px]">
+                {draft?.title || activeLesson?.title || 'Carregando lição...'}
+              </h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Badge tone={lessonStatus.tone}>{lessonStatus.label}</Badge>
+
+            <span
+              className="hidden items-center gap-1 text-xs font-semibold text-slate-500 md:inline-flex"
+              aria-live="polite"
+            >
+              {saveStatus === 'saving' && (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Salvando...
+                </>
+              )}
+              {saveStatus === 'saved' && !dirty && (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-600" /> Salvo
+                </>
+              )}
+              {dirty && saveStatus !== 'saving' && (
+                <span className="text-amber-600">Alterações pendentes</span>
+              )}
+              {saveStatus === 'error' && (
+                <span className="inline-flex items-center gap-1 text-rose-600">
+                  <AlertCircle className="h-3.5 w-3.5" /> Erro ao salvar
+                </span>
+              )}
+            </span>
+
+            {activeLesson && (
+              <button
+                type="button"
+                onClick={() => navigate(`/lesson/${activeLesson.id}?preview=1`)}
+                className="hidden h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 sm:inline-flex cursor-pointer"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">Pré-visualizar</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => void flushSave()}
-              disabled={saveStatus === "saving"}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              disabled={saveStatus === 'saving'}
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
               title="Salvar (Ctrl+S)"
             >
               <Save className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Salvar</span>
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={() => void handlePublish()}
-            disabled={!tree}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#58CC02] px-3 text-xs font-bold text-white shadow-sm hover:bg-[#4cb402] disabled:opacity-50"
-          >
-            <Send className="h-3.5 w-3.5" />
-            <span>{canPublish ? "Publicar" : "Enviar"}</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => void handlePublish('lesson')}
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[#58CC02] px-3.5 text-xs font-extrabold text-white shadow-xs hover:bg-[#4cb402] cursor-pointer"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>{canPublish ? 'Publicar' : 'Enviar'}</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (window.innerWidth < 1200) {
-                setMobilePropsOpen(true);
-              } else {
-                setRightPanelOpen((v) => !v);
-              }
-            }}
-            className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50"
-            aria-label="Alternar painel de propriedades"
-            title="Propriedades"
-          >
-            {rightPanelOpen ? (
-              <PanelRightClose className="hidden h-4 w-4 min-[1200px]:block" />
-            ) : (
-              <PanelRightOpen className="hidden h-4 w-4 min-[1200px]:block" />
-            )}
-            <SlidersHorizontal className="h-4 w-4 min-[1200px]:hidden" />
-          </button>
-        </div>
-      </header>
+            <button
+              type="button"
+              onClick={() => setPropsDrawerOpen((v) => !v)}
+              aria-label="Propriedades da lição"
+              title="Propriedades da lição"
+              className={`rounded-xl border p-2 cursor-pointer ${
+                propsDrawerOpen
+                  ? 'border-[#58CC02] bg-[#58CC02]/10 text-[#2E7200]'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
 
-      {/* MAIN 3-PANE WORKSPACE */}
-      <div
-        className={`grid min-h-0 w-full max-w-none min-w-0 flex-1 grid-cols-1 overflow-hidden lg:grid-cols-[280px_minmax(0,1fr)] ${
-          rightPanelOpen
-            ? "min-[1200px]:grid-cols-[280px_minmax(0,1fr)_300px]"
-            : "min-[1200px]:grid-cols-[280px_minmax(0,1fr)]"
-        }`}
-      >
-        {/* B. LEFT SIDEBAR — CONTENT TREE (Desktop) */}
-        <aside className="hidden min-h-0 min-w-0 flex-col overflow-hidden border-r border-slate-200 bg-white lg:flex">
-          {treeLoading || !tree ? (
-            <div className="space-y-2 p-4 text-xs text-slate-400">
-              {treeLoading ? "Carregando estrutura..." : "Selecione uma disciplina."}
-            </div>
-          ) : (
-            <ContentTree
-              tree={tree}
-              selected={selectedNode}
-              onAction={(a) => void handleTreeAction(a)}
-            />
-          )}
-          {tree && (
-            <div className="flex items-center justify-between border-t border-slate-100 px-3 py-2">
-              <button
-                type="button"
-                onClick={() => void handleExport()}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-slate-800"
-              >
-                <Download className="h-3.5 w-3.5" />
-                Exportar
-              </button>
-              <button
-                type="button"
-                onClick={() => importInputRef.current?.click()}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-slate-800"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                Importar
-              </button>
-              <input
-                ref={importInputRef}
-                type="file"
-                accept="application/json"
-                onChange={(e) => void handleImportFile(e)}
-                className="hidden"
-              />
-            </div>
-          )}
-        </aside>
-
-        {/* C. CENTER PANEL — EDITOR */}
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white">
-          {!tree ? (
-            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-              <BookOpen className="mb-3 h-10 w-10 text-slate-300" />
-              <h2 className="text-lg font-bold text-slate-900">Nenhuma disciplina selecionada</h2>
-              <p className="mt-1 max-w-md text-sm text-slate-500">
-                Crie ou selecione uma disciplina no Catálogo para começar a estruturar unidades,
-                trilhas, módulos, lições e atividades.
-              </p>
-              <button
-                type="button"
-                onClick={() => setCatalogOpen(true)}
-                className="mt-4 inline-flex items-center gap-2 rounded-xl bg-[#58CC02] px-4 py-2.5 text-sm font-bold text-white hover:bg-[#4cb402]"
-              >
-                <Plus className="h-4 w-4" />
-                Abrir Catálogo
-              </button>
-            </div>
-          ) : selectedNode?.kind === "lesson" ? (
-            lessonLoading || !activeLesson || !draft ? (
-              <div className="space-y-4 p-6">
-                <div className="h-10 animate-pulse rounded-xl bg-slate-100" />
-                <div className="h-64 animate-pulse rounded-xl bg-slate-100" />
+        {/* Focused Editor Canvas */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+            {lessonLoading || !activeLesson || !draft || !tree ? (
+              <div className="mx-auto max-w-5xl space-y-4 p-6">
+                <div className="h-12 animate-pulse rounded-2xl bg-slate-200" />
+                <div className="h-96 animate-pulse rounded-2xl bg-slate-200" />
               </div>
             ) : (
               <LessonEditorPane
@@ -895,22 +721,22 @@ export function ContentBuilderPage() {
                 lesson={activeLesson}
                 draft={draft}
                 tab={activeTab}
-                breadcrumb={breadcrumb}
+                breadcrumb={lessonBreadcrumb}
                 aiLoading={aiLoading}
                 onTabChange={setActiveTab}
                 onDraftChange={handleDraftChange}
                 onAddActivity={() => setActivityModal({ open: true, initial: null })}
                 onEditActivity={(act) => setActivityModal({ open: true, initial: act })}
                 onDuplicateActivity={(actId) =>
-                  void api.builderDuplicate("activity", actId).then(() => loadLesson(activeLesson.id))
+                  void api.builderDuplicate('activity', actId).then(() => loadLesson(activeLesson.id))
                 }
                 onDeleteActivity={(actId) =>
-                  setDeleteDialog({ kind: "activity", id: actId, title: "Atividade" })
+                  void handleRequestDelete('activity', actId, 'Atividade')
                 }
                 onReorderActivities={(ids) =>
                   void api
                     .builderReorder({
-                      entity_type: "activity",
+                      entity_type: 'activity',
                       parent_id: activeLesson.id,
                       ordered_ids: ids,
                     })
@@ -919,173 +745,369 @@ export function ContentBuilderPage() {
                 onAISuggest={() => void handleAISuggest()}
                 onCreateCompetency={async (payload) => {
                   await api.builderCreateCompetency({ subject_id: tree.id, ...payload });
-                  await loadTree(tree.id, true);
-                  showToast("Competência adicionada.");
+                  await loadTree(tree.id);
+                  showToast('Competência adicionada.');
                 }}
                 onOpenFullPreview={() => navigate(`/lesson/${activeLesson.id}?preview=1`)}
               />
-            )
-          ) : (
-            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-              <Sparkles className="mb-3 h-10 w-10 text-[#58CC02]" />
-              <h2 className="text-lg font-bold text-slate-900">{tree.title}</h2>
-              <p className="mt-1 max-w-md text-sm text-slate-500">
-                Selecione uma lição na árvore à esquerda para abrir o editor de blocos,
-                atividades e configurações, ou crie uma nova unidade.
-              </p>
-              <div className="mt-4 flex flex-wrap justify-center gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void handleTreeAction({ type: "add", kind: "unit", parentId: tree.id })
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#58CC02] px-4 py-2 text-sm font-bold text-white hover:bg-[#4cb402]"
-                >
-                  <Plus className="h-4 w-4" />
-                  Nova unidade
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCatalogOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  <FolderKanban className="h-4 w-4" />
-                  Gerenciar disciplina
-                </button>
-              </div>
-            </div>
+            )}
+          </div>
+
+          {/* Collapsible Properties Drawer on Desktop */}
+          {propsDrawerOpen && tree && (
+            <aside className="hidden w-80 shrink-0 border-l border-slate-200 bg-white lg:flex lg:flex-col">
+              <PropertiesPanel
+                tree={tree}
+                selected={activeLesson ? { kind: 'lesson', id: activeLesson.id } : null}
+                lesson={activeLesson}
+                draft={draft}
+                onDraftChange={handleDraftChange}
+                onRenameContainer={async () => {}}
+                onClose={() => setPropsDrawerOpen(false)}
+              />
+            </aside>
           )}
-        </main>
+        </div>
 
-        {/* D. RIGHT SIDEBAR — PROPERTIES (Desktop >= 1200px) */}
-        {rightPanelOpen && (
-          <aside className="hidden min-h-0 min-w-0 flex-col overflow-hidden border-l border-slate-200 bg-white min-[1200px]:flex">
-            <PropertiesPanel
-              tree={tree}
-              selected={selectedNode}
-              lesson={activeLesson}
-              draft={draft}
-              onDraftChange={handleDraftChange}
-              onRenameContainer={async (kind, id, title, description) => {
-                if (kind === "subject") await api.builderUpdateSubject(id, { title, description });
-                if (kind === "unit") await api.builderUpdateUnit(id, { title, description });
-                if (kind === "learning_path") await api.builderUpdatePath(id, { title, description });
-                if (kind === "module") await api.builderUpdateModule(id, { title, description });
-                if (selectedSubjectId) await loadTree(selectedSubjectId, true);
-                showToast("Propriedades atualizadas.");
-              }}
-              onClose={() => setRightPanelOpen(false)}
-            />
-          </aside>
-        )}
-      </div>
-
-      {/* MOBILE TREE DRAWER */}
-      <Dialog.Root open={mobileTreeOpen} onOpenChange={setMobileTreeOpen}>
-        <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-40 bg-slate-900/40 lg:hidden" />
-          <Dialog.Content className="fixed inset-y-0 left-0 z-50 flex w-80 max-w-[85vw] flex-col bg-white shadow-xl lg:hidden">
-            <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
-              <span className="text-sm font-bold text-slate-900">Estrutura do curso</span>
-              <Dialog.Close className="rounded-lg p-1 text-slate-500 hover:bg-slate-100">
-                <X className="h-4 w-4" />
-              </Dialog.Close>
-            </div>
-            <div className="min-h-0 flex-1">
+        {/* Mobile/Tablet Properties Drawer */}
+        <Dialog.Root
+          open={propsDrawerOpen && typeof window !== 'undefined' && window.innerWidth < 1024}
+          onOpenChange={setPropsDrawerOpen}
+        >
+          <Dialog.Portal>
+            <Dialog.Overlay className="fixed inset-0 z-40 bg-slate-900/40 lg:hidden" />
+            <Dialog.Content className="fixed inset-y-0 right-0 z-50 flex w-80 max-w-[88vw] flex-col bg-white shadow-xl lg:hidden">
               {tree && (
-                <ContentTree
+                <PropertiesPanel
                   tree={tree}
-                  selected={selectedNode}
-                  onAction={(a) => void handleTreeAction(a)}
+                  selected={activeLesson ? { kind: 'lesson', id: activeLesson.id } : null}
+                  lesson={activeLesson}
+                  draft={draft}
+                  onDraftChange={handleDraftChange}
+                  onRenameContainer={async () => {}}
+                  onClose={() => setPropsDrawerOpen(false)}
                 />
               )}
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {/* Quick Lesson Switcher Drawer */}
+        <Dialog.Root open={lessonNavDrawerOpen} onOpenChange={setLessonNavDrawerOpen}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="fixed inset-0 z-40 bg-slate-900/40" />
+            <Dialog.Content className="fixed inset-y-0 left-0 z-50 flex w-80 max-w-[88vw] flex-col bg-white shadow-2xl">
+              <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3.5">
+                <Dialog.Title className="text-sm font-black text-slate-900">
+                  Lições de {tree?.title}
+                </Dialog.Title>
+                <Dialog.Close className="rounded-lg p-1 text-slate-400 hover:bg-slate-100">
+                  <X className="h-4 w-4" />
+                </Dialog.Close>
+              </div>
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+                {allModules.map(({ module, unitTitle }) => (
+                  <div key={module.id} className="space-y-1">
+                    <p className="text-[11px] font-black uppercase tracking-wide text-slate-400">
+                      {unitTitle ? `${unitTitle} › ` : ''}
+                      {module.title}
+                    </p>
+                    {module.lessons.map((ls) => {
+                      const active = ls.id === selectedLessonId;
+                      return (
+                        <button
+                          key={ls.id}
+                          type="button"
+                          onClick={async () => {
+                            await flushSave();
+                            setLessonNavDrawerOpen(false);
+                            goToLesson(selectedSubjectId, ls.id);
+                          }}
+                          className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs font-bold transition cursor-pointer ${
+                            active
+                              ? 'bg-[#58CC02]/15 text-[#2E7200]'
+                              : 'text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          <span className="truncate">{ls.title}</span>
+                          <span
+                            className={`h-2 w-2 shrink-0 rounded-full ${
+                              ls.status === 'published' ? 'bg-emerald-500' : 'bg-slate-300'
+                            }`}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {/* Activity Modal */}
+        {activityModal.open && (
+          <ActivityFormModal
+            competencies={tree?.competencies ?? []}
+            initialActivity={activityModal.initial}
+            onClose={() => setActivityModal({ open: false, initial: null })}
+            onSave={handleSaveActivity}
+          />
+        )}
+
+        {/* Delete Activity Confirmation */}
+        <Dialog.Root open={Boolean(deleteDialog)} onOpenChange={(o) => !o && setDeleteDialog(null)}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/45" />
+            <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[92vw] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+              <Dialog.Title className="text-base font-black text-slate-900">
+                Confirmar exclusão
+              </Dialog.Title>
+              <Dialog.Description className="mt-2 text-sm text-slate-600">
+                Deseja realmente excluir &quot;{deleteDialog?.title}&quot;?
+              </Dialog.Description>
+              <div className="mt-5 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDeleteDialog(null)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmDelete()}
+                  className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-rose-700 cursor-pointer"
+                >
+                  Excluir
+                </button>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {toast && (
+          <div
+            role="status"
+            className={`fixed bottom-4 right-4 z-50 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-lg ${
+              toast.tone === 'error' ? 'bg-rose-600' : 'bg-slate-900'
+            }`}
+          >
+            {toast.message}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // AMBIENTE 2 (GERENCIADOR DE CONTEÚDO) & AMBIENTE 4 (TRILHAS INDEPENDENTES)
+  // =========================================================================
+  const subjStatus = STATUS_BADGE[tree?.status ?? 'draft'] ?? STATUS_BADGE.draft;
+
+  return (
+    <div className="box-border flex h-[calc(100dvh-57px)] w-full max-w-none min-w-0 flex-1 flex-col overflow-hidden bg-[#F7F8F5]">
+      {/* Subject Studio Header */}
+      <header className="flex w-full shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3 sm:px-8">
+        <div className="flex min-w-0 items-center gap-3">
+          <button
+            type="button"
+            onClick={goToCatalog}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span className="hidden sm:inline">Meu Studio</span>
+          </button>
+
+          <div className="min-w-0">
+            <nav
+              aria-label="Breadcrumb"
+              className="flex items-center gap-1 text-[11px] font-semibold text-slate-400"
+            >
+              <span>{courseName || 'Disciplinas'}</span>
+              <ChevronRight className="h-3 w-3" />
+              <span className="truncate font-bold text-slate-600">{tree?.code || 'Disciplina'}</span>
+            </nav>
+            <div className="flex items-center gap-2">
+              <h1 className="max-w-[220px] truncate text-base font-black text-slate-900 sm:max-w-md">
+                {tree?.title ?? 'Carregando...'}
+              </h1>
+              {tree && <Badge tone={subjStatus.tone}>{subjStatus.label}</Badge>}
             </div>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+          </div>
+        </div>
 
-      {/* MOBILE / TABLET PROPERTIES DRAWER */}
-      <Dialog.Root open={mobilePropsOpen} onOpenChange={setMobilePropsOpen}>
-        <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-40 bg-slate-900/40 min-[1200px]:hidden" />
-          <Dialog.Content className="fixed inset-y-0 right-0 z-50 flex w-80 max-w-[85vw] flex-col bg-white shadow-xl min-[1200px]:hidden">
-            <PropertiesPanel
-              tree={tree}
-              selected={selectedNode}
-              lesson={activeLesson}
-              draft={draft}
-              onDraftChange={handleDraftChange}
-              onRenameContainer={async (kind, id, title, description) => {
-                if (kind === "subject") await api.builderUpdateSubject(id, { title, description });
-                if (kind === "unit") await api.builderUpdateUnit(id, { title, description });
-                if (kind === "learning_path") await api.builderUpdatePath(id, { title, description });
-                if (kind === "module") await api.builderUpdateModule(id, { title, description });
-                if (selectedSubjectId) await loadTree(selectedSubjectId, true);
-                showToast("Propriedades atualizadas.");
-              }}
-              onClose={() => setMobilePropsOpen(false)}
-            />
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+        {/* Mode tabs: Conteúdo vs Trilhas */}
+        <div className="order-3 flex w-full items-center justify-between gap-2 sm:order-2 sm:w-auto">
+          <div className="inline-flex rounded-xl bg-slate-100 p-1">
+            <button
+              type="button"
+              onClick={() => goToSubject(selectedSubjectId, 'manager')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                viewParam !== 'trails'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              Conteúdo
+            </button>
+            <button
+              type="button"
+              onClick={() => goToSubject(selectedSubjectId, 'trails')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                viewParam === 'trails'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Route className="h-3.5 w-3.5" />
+              Trilhas de Aprendizagem
+              {(tree?.trails?.length ?? 0) > 0 && (
+                <span className="rounded-full bg-slate-200 px-1.5 py-0.5 text-[10px] font-black text-slate-700">
+                  {tree?.trails?.length}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
 
-      {/* CATALOG MODAL */}
-      {catalogOpen && (
+        {/* Right Actions */}
+        <div className="order-2 flex items-center gap-2 sm:order-3">
+          {tree && (
+            <button
+              type="button"
+              onClick={() => navigate(`/learn?subject=${tree.id}`)}
+              className="hidden h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 md:inline-flex cursor-pointer"
+            >
+              <Eye className="h-3.5 w-3.5" />
+              Visualizar como aluno
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void handlePublish('subject')}
+            disabled={!tree}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#58CC02] px-4 text-xs font-extrabold text-white shadow-xs hover:bg-[#4cb402] disabled:opacity-50 cursor-pointer"
+          >
+            <Send className="h-3.5 w-3.5" />
+            <span>{canPublish ? 'Publicar' : 'Enviar revisão'}</span>
+          </button>
+
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild>
+              <button
+                type="button"
+                aria-label="Configurações da disciplina"
+                className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                align="end"
+                sideOffset={6}
+                className="z-50 min-w-[200px] rounded-2xl border border-slate-200 bg-white p-1.5 text-xs font-bold text-slate-700 shadow-lg"
+              >
+                <DropdownMenu.Item
+                  onSelect={() => setSettingsModalOpen(true)}
+                  className="flex items-center gap-2 rounded-xl px-3 py-2 outline-none hover:bg-slate-100 cursor-pointer"
+                >
+                  <Settings className="h-3.5 w-3.5" /> Configurações & professores
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  onSelect={() => void handleExport()}
+                  className="flex items-center gap-2 rounded-xl px-3 py-2 outline-none hover:bg-slate-100 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" /> Exportar JSON
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        </div>
+      </header>
+
+      {/* Main Content Area */}
+      {treeLoading || !tree ? (
+        <div className="space-y-4 p-8">
+          <div className="h-16 animate-pulse rounded-2xl bg-slate-200" />
+          <div className="h-64 animate-pulse rounded-2xl bg-slate-200" />
+        </div>
+      ) : viewParam === 'trails' ? (
+        <TrailsManagerView tree={tree} canPublish={canPublish} onNotify={showToast} />
+      ) : (
+        <SubjectManagerView
+          tree={tree}
+          onOpenLesson={(lessonId) => goToLesson(tree.id, lessonId)}
+          onPreviewLesson={(lessonId) => navigate(`/lesson/${lessonId}?preview=1`)}
+          onCreateUnit={handleCreateUnit}
+          onCreateModule={handleCreateModule}
+          onCreateLesson={handleCreateLesson}
+          onRename={(kind, id, currentTitle) => {
+            setRenameTitle(currentTitle);
+            setRenameDialog({ kind, id, currentTitle });
+          }}
+          onDuplicate={handleDuplicate}
+          onMove={(kind, id, title) => {
+            setMoveTargetValue('');
+            setMoveDialog({ kind, id, title });
+          }}
+          onDelete={(kind, id, title) => void handleRequestDelete(kind, id, title)}
+          onReorder={handleReorder}
+        />
+      )}
+
+      {/* Discipline Settings Modal (reusing CatalogModal) */}
+      {settingsModalOpen && (
         <CatalogModal
           catalog={catalog}
           activeSubjectId={selectedSubjectId}
           canPublish={canPublish}
-          onClose={() => setCatalogOpen(false)}
+          onClose={() => setSettingsModalOpen(false)}
           onSelectSubject={(id) => {
-            setSelectedSubjectId(id);
-            setCatalogOpen(false);
+            setSettingsModalOpen(false);
+            goToSubject(id, 'manager');
           }}
-          onRefresh={() => loadCatalog(selectedSubjectId)}
+          onRefresh={async () => {
+            await loadCatalog();
+            if (selectedSubjectId) await loadTree(selectedSubjectId);
+          }}
           onNotify={(msg) => showToast(msg)}
         />
       )}
 
-      {/* ACTIVITY MODAL */}
-      {activityModal.open && (
-        <ActivityFormModal
-          competencies={tree?.competencies ?? []}
-          initialActivity={activityModal.initial}
-          onClose={() => setActivityModal({ open: false, initial: null })}
-          onSave={handleSaveActivity}
-        />
-      )}
-
-      {/* CREATE / RENAME PROMPT DIALOG */}
-      <Dialog.Root open={Boolean(promptDialog)} onOpenChange={(o) => !o && setPromptDialog(null)}>
+      {/* Rename Modal */}
+      <Dialog.Root open={Boolean(renameDialog)} onOpenChange={(o) => !o && setRenameDialog(null)}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
-            <Dialog.Title className="text-base font-bold text-slate-900">
-              {promptDialog?.mode === "create" ? "Novo elemento" : "Renomear elemento"}
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/45" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[92vw] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <Dialog.Title className="text-base font-black text-slate-900">
+              Renomear elemento
             </Dialog.Title>
-            <form onSubmit={(e) => void handleSubmitPrompt(e)} className="mt-4 space-y-4">
+            <form onSubmit={(e) => void handleSubmitRename(e)} className="mt-4 space-y-4">
               <input
                 type="text"
                 autoFocus
                 required
-                value={promptTitle}
-                onChange={(e) => setPromptTitle(e.target.value)}
-                placeholder="Digite o título..."
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-[#58CC02] focus:outline-none"
+                value={renameTitle}
+                onChange={(e) => setRenameTitle(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm font-medium focus:border-[#58CC02] focus:outline-none"
               />
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setPromptDialog(null)}
-                  className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50"
+                  onClick={() => setRenameDialog(null)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="rounded-xl bg-[#58CC02] px-4 py-2 text-sm font-bold text-white hover:bg-[#4cb402]"
+                  className="rounded-xl bg-[#58CC02] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#4cb402] cursor-pointer"
                 >
-                  Confirmar
+                  Salvar
                 </button>
               </div>
             </form>
@@ -1093,39 +1115,51 @@ export function ContentBuilderPage() {
         </Dialog.Portal>
       </Dialog.Root>
 
-      {/* MOVE DIALOG */}
+      {/* Move Modal (Module -> Unit or Subject Root; Lesson -> Module) */}
       <Dialog.Root open={Boolean(moveDialog)} onOpenChange={(o) => !o && setMoveDialog(null)}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
-            <Dialog.Title className="text-base font-bold text-slate-900">
-              Mover "{moveDialog?.title}"
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/45" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[92vw] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <Dialog.Title className="text-base font-black text-slate-900">
+              Mover &quot;{moveDialog?.title}&quot;
             </Dialog.Title>
             <form onSubmit={(e) => void handleSubmitMove(e)} className="mt-4 space-y-4">
               <select
-                value={moveTargetId}
-                onChange={(e) => setMoveTargetId(e.target.value)}
+                value={moveTargetValue}
+                onChange={(e) => setMoveTargetValue(e.target.value)}
                 required
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-[#58CC02] focus:outline-none"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm font-medium focus:border-[#58CC02] focus:outline-none"
               >
                 <option value="">Selecione o destino...</option>
-                {moveTargets.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.label}
-                  </option>
-                ))}
+                {moveDialog?.kind === 'module' ? (
+                  <>
+                    <option value="__ROOT__">Diretamente na disciplina (sem unidade)</option>
+                    {tree?.units.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        Unidade: {u.title}
+                      </option>
+                    ))}
+                  </>
+                ) : (
+                  allModules.map(({ module, unitTitle }) => (
+                    <option key={module.id} value={module.id}>
+                      {unitTitle ? `${unitTitle} › ` : ''}
+                      {module.title}
+                    </option>
+                  ))
+                )}
               </select>
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setMoveDialog(null)}
-                  className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50"
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="rounded-xl bg-[#58CC02] px-4 py-2 text-sm font-bold text-white hover:bg-[#4cb402]"
+                  className="rounded-xl bg-[#58CC02] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#4cb402] cursor-pointer"
                 >
                   Mover
                 </button>
@@ -1135,31 +1169,46 @@ export function ContentBuilderPage() {
         </Dialog.Portal>
       </Dialog.Root>
 
-      {/* DELETE CONFIRMATION */}
+      {/* Safe Delete Confirmation with Trail References Warning */}
       <Dialog.Root open={Boolean(deleteDialog)} onOpenChange={(o) => !o && setDeleteDialog(null)}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/40" />
-          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-full max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
-            <Dialog.Title className="text-base font-bold text-slate-900">
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/45" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[92vw] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <Dialog.Title className="text-base font-black text-slate-900">
               Confirmar exclusão
             </Dialog.Title>
             <Dialog.Description className="mt-2 text-sm text-slate-600">
-              Tem certeza que deseja excluir "{deleteDialog?.title}"? Esta ação não pode ser desfeita.
+              {deleteDialog?.kind === 'unit'
+                ? `A unidade "${deleteDialog.title}" será removida e seus módulos passarão a ficar diretamente na disciplina (nenhum módulo ou lição será perdido).`
+                : `Tem certeza que deseja excluir "${deleteDialog?.title}"? Esta ação não pode ser desfeita.`}
             </Dialog.Description>
+            {deleteDialog?.trailRefs && deleteDialog.trailRefs.length > 0 && (
+              <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">
+                <p className="font-extrabold">
+                  Atenção: esta lição está referenciada em {deleteDialog.trailRefs.length} trilha
+                  {deleteDialog.trailRefs.length > 1 ? 's' : ''}:
+                </p>
+                <ul className="mt-1 list-disc pl-4">
+                  {deleteDialog.trailRefs.map((t) => (
+                    <li key={t.id}>{t.title}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setDeleteDialog(null)}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-50"
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="button"
                 onClick={() => void handleConfirmDelete()}
-                className="rounded-xl bg-rose-600 px-4 py-2 text-sm font-bold text-white hover:bg-rose-700"
+                className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-rose-700 cursor-pointer"
               >
-                Excluir
+                Confirmar exclusão
               </button>
             </div>
           </Dialog.Content>
@@ -1170,7 +1219,7 @@ export function ContentBuilderPage() {
         <div
           role="status"
           className={`fixed bottom-4 right-4 z-50 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-lg ${
-            toast.tone === "error" ? "bg-rose-600" : "bg-slate-900"
+            toast.tone === 'error' ? 'bg-rose-600' : 'bg-slate-900'
           }`}
         >
           {toast.message}

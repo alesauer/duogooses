@@ -99,8 +99,9 @@ export function LearningPath({
   onToggleDownload,
 }: LearningPathProps) {
   let globalNodeIdx = 0;
+  const rootModules = tree.modules ?? [];
 
-  if (tree.units.length === 0) {
+  if (tree.units.length === 0 && rootModules.length === 0) {
     return (
       <div className="rounded-3xl border-2 border-dashed border-slate-300 bg-white p-8 text-center">
         <Mascot mood="thinking" size="md" className="mx-auto" />
@@ -111,66 +112,97 @@ export function LearningPath({
     );
   }
 
+  const renderModule = (mod: { id: string; title: string; lessons: StudentLessonNode[] }) => (
+    <div key={mod.id} className="space-y-6">
+      <div className="flex items-center gap-3">
+        <div className="h-0.5 flex-1 bg-slate-200" />
+        <Badge tone="neutral" className="px-3 py-1 text-xs">
+          {mod.title}
+        </Badge>
+        <div className="h-0.5 flex-1 bg-slate-200" />
+      </div>
+
+      <div className="relative flex flex-col items-center gap-8 py-2">
+        {mod.lessons.map((lesson) => {
+          const offset = WINDING_OFFSETS[globalNodeIdx % WINDING_OFFSETS.length];
+          globalNodeIdx += 1;
+          const pr = progressMap[lesson.id];
+          const status = pr?.status ?? 'not_started';
+          return (
+            <LessonNode
+              key={lesson.id}
+              lesson={lesson}
+              status={status}
+              isRecommended={recommendedLessonId === lesson.id}
+              offsetClass={offset}
+              isDownloaded={downloadedIds.has(lesson.id)}
+              onStart={onStartLesson}
+              onToggleDownload={onToggleDownload}
+            />
+          );
+        })}
+      </div>
+    </div>
+  );
+
   return (
     <div className="space-y-8">
-      {tree.units.map((unit, uIdx) => (
-        <section key={unit.id} className="space-y-6">
-          <div
-            className="rounded-3xl p-5 text-white shadow-[0_4px_0_rgba(15,23,42,0.18)]"
-            style={{ backgroundColor: tree.accent_color || '#58CC02' }}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-xs font-extrabold uppercase tracking-wider text-white/85">
-                  Unidade {uIdx + 1}
-                </p>
-                <h2 className="mt-0.5 text-xl font-black">{unit.title}</h2>
-                {unit.description && (
-                  <p className="mt-1 text-sm font-semibold text-white/90">{unit.description}</p>
-                )}
-              </div>
-              <Sparkles className="h-6 w-6 shrink-0 text-white/90" aria-hidden="true" />
-            </div>
-          </div>
-
-          {unit.learning_paths.map((lp) => (
-            <div key={lp.id} className="space-y-5">
-              {lp.modules.map((mod) => (
-                <div key={mod.id} className="space-y-6">
-                  <div className="flex items-center gap-3">
-                    <div className="h-0.5 flex-1 bg-slate-200" />
-                    <Badge tone="neutral" className="px-3 py-1 text-xs">
-                      {lp.title} • {mod.title}
-                    </Badge>
-                    <div className="h-0.5 flex-1 bg-slate-200" />
-                  </div>
-
-                  <div className="relative flex flex-col items-center gap-8 py-2">
-                    {mod.lessons.map((lesson) => {
-                      const offset = WINDING_OFFSETS[globalNodeIdx % WINDING_OFFSETS.length];
-                      globalNodeIdx += 1;
-                      const pr = progressMap[lesson.id];
-                      const status = pr?.status ?? 'not_started';
-                      return (
-                        <LessonNode
-                          key={lesson.id}
-                          lesson={lesson}
-                          status={status}
-                          isRecommended={recommendedLessonId === lesson.id}
-                          offsetClass={offset}
-                          isDownloaded={downloadedIds.has(lesson.id)}
-                          onStart={onStartLesson}
-                          onToggleDownload={onToggleDownload}
-                        />
-                      );
-                    })}
-                  </div>
+      {tree.units.map((unit, uIdx) => {
+        const unitModules =
+          unit.modules && unit.modules.length > 0
+            ? unit.modules
+            : unit.learning_paths.flatMap((lp) => lp.modules);
+        if (unitModules.length === 0) return null;
+        return (
+          <section key={unit.id} className="space-y-6">
+            <div
+              className="rounded-3xl p-5 text-white shadow-[0_4px_0_rgba(15,23,42,0.18)]"
+              style={{ backgroundColor: tree.accent_color || '#58CC02' }}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs font-extrabold uppercase tracking-wider text-white/85">
+                    Unidade {uIdx + 1}
+                  </p>
+                  <h2 className="mt-0.5 text-xl font-black">{unit.title}</h2>
+                  {unit.description && (
+                    <p className="mt-1 text-sm font-semibold text-white/90">{unit.description}</p>
+                  )}
                 </div>
-              ))}
+                <Sparkles className="h-6 w-6 shrink-0 text-white/90" aria-hidden="true" />
+              </div>
             </div>
-          ))}
+
+            <div className="space-y-5">{unitModules.map(renderModule)}</div>
+          </section>
+        );
+      })}
+
+      {/* Direct root modules (created without an optional Unit) */}
+      {rootModules.length > 0 && (
+        <section className="space-y-6">
+          {tree.units.length === 0 && (
+            <div
+              className="rounded-3xl p-5 text-white shadow-[0_4px_0_rgba(15,23,42,0.18)]"
+              style={{ backgroundColor: tree.accent_color || '#58CC02' }}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs font-extrabold uppercase tracking-wider text-white/85">
+                    Disciplina
+                  </p>
+                  <h2 className="mt-0.5 text-xl font-black">{tree.title}</h2>
+                  {tree.description && (
+                    <p className="mt-1 text-sm font-semibold text-white/90">{tree.description}</p>
+                  )}
+                </div>
+                <Sparkles className="h-6 w-6 shrink-0 text-white/90" aria-hidden="true" />
+              </div>
+            </div>
+          )}
+          <div className="space-y-5">{rootModules.map(renderModule)}</div>
         </section>
-      ))}
+      )}
     </div>
   );
 }

@@ -16,14 +16,19 @@ export interface DegreeProgram {
   code: string;
   description: string;
   status: EditorialStatus;
+  subject_count?: number;
   created_at?: string;
   updated_at?: string;
 }
 
 export interface CatalogSubject extends SubjectSummary {
+  unit_count?: number;
+  module_count?: number;
   lesson_count: number;
   published_lesson_count: number;
   activity_count: number;
+  trail_count?: number;
+  student_count?: number;
 }
 
 export interface StudioCatalog {
@@ -53,12 +58,15 @@ export interface StudioLessonSummary {
   has_content: boolean;
   has_objective: boolean;
   has_unpublished_changes: boolean;
+  trail_count?: number;
   updated_at: string;
 }
 
 export interface StudioModule {
   id: string;
-  learning_path_id: string;
+  subject_id?: string;
+  unit_id?: string | null;
+  learning_path_id: string | null;
   title: string;
   description: string;
   position: number;
@@ -68,8 +76,8 @@ export interface StudioModule {
 
 export interface StudioLearningPath {
   id: string;
-  unit_id: string;
-  subject_id: string;
+  unit_id: string | null;
+  subject_id: string | null;
   title: string;
   description: string;
   position: number;
@@ -84,12 +92,52 @@ export interface StudioUnit {
   description: string;
   position: number;
   status: string;
+  modules?: StudioModule[];
   learning_paths: StudioLearningPath[];
+}
+
+export interface StudioTrailItem {
+  id: string;
+  item_type: 'module' | 'lesson';
+  target_id: string;
+  title: string;
+  description: string;
+  status: string;
+  position: number;
+  unit_title?: string | null;
+  module_title?: string | null;
+  lesson_count?: number;
+  published_lesson_count?: number;
+  estimated_minutes?: number;
+  activity_count?: number;
+}
+
+export interface StudioTrailSummary {
+  id: string;
+  subject_id: string | null;
+  title: string;
+  description: string;
+  image_url: string;
+  objective: string;
+  target_audience: string;
+  difficulty: DifficultyLevel;
+  status: EditorialStatus;
+  position: number;
+  item_count: number;
+  lesson_count?: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface StudioTrailDetail extends StudioTrailSummary {
+  items: StudioTrailItem[];
 }
 
 export interface StudioSubjectTree extends SubjectSummary {
   competencies: Competency[];
   units: StudioUnit[];
+  modules?: StudioModule[];
+  trails?: StudioTrailSummary[];
 }
 
 export interface StudioLessonDetail {

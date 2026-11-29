@@ -39,3 +39,7 @@ Mudanças relevantes em ordem cronológica inversa. Não registrar cada alteraç
 ## [2026-11-29] Reformulação do Content Builder -> Studio de Conteúdo
 - **Backend**: Migration `0005_studio_lesson_settings`, blueprint `studio_blp` (`/catalog`, `/move`, `/teachers`, `/restore`, `light=true`, deep duplicate, cycle detection em pré-requisitos, `xp_reward` e lock de pré-requisitos no runtime).
 - **Frontend**: Novo `ContentBuilderPage.tsx` (Studio de Conteúdo em 4 áreas), `ContentTree.tsx`, `LessonEditorPane.tsx` (5 abas + editor TipTap estilo Notion), `PropertiesPanel.tsx`, `CatalogModal.tsx`, `ActivityFormModal.tsx` (edição + XP), `useAutosave.ts` e testes em `ContentBuilderStudio.test.tsx`.
+
+## [2026-11-29] Reestruturação do Content Builder (4 Ambientes + Unidades Opcionais + Trilhas Independentes)
+- **Backend (`7e95d18`)**: Migration `0006_flexible_modules_trails` (módulos diretos na disciplina, unidades opcionais, tabela `learning_path_items` sem duplicação), API completa `/api/v1/builder/trails` e `/api/v1/trails`, contadores enriquecidos no catálogo, referências de lições em trilhas e 21/21 testes em `pytest`.
+- **Frontend**: `StudioCatalogView.tsx` (Ambiente 1 — Meu Studio), `SubjectManagerView.tsx` (Ambiente 2 — Gerenciador flexível com criação inline e DnD), `ContentBuilderPage.tsx` (Ambiente 3 — Editor de Lições focado + orquestração via URL), `TrailsManagerView.tsx` (Ambiente 4 — Trilhas independentes), blocos de áudio e material complementar no `RichTextEditor.tsx`, integração de módulos diretos e trilhas em `LearnPage.tsx` / `LearningPath.tsx`.

@@ -11,8 +11,10 @@ import StarterKit from '@tiptap/starter-kit';
 import {
   Bold,
   Code2,
+  FileDown,
   Heading2,
   Heading3,
+  Headphones,
   ImagePlus,
   Italic,
   Link2,
@@ -107,6 +109,36 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
     const expr = window.prompt('Fórmula em LaTeX (ex.: \\\\int_a^b f(x)\\,dx):', 'f(x) = x^2');
     if (!expr?.trim()) return;
     editor.chain().focus().insertContent(` $$${expr.trim()}$$ `).run();
+    setShowInsert(false);
+  };
+
+  const insertAudio = () => {
+    const url = window.prompt('URL do áudio (MP3, podcast, etc.):');
+    if (!url || !/^https?:\/\//i.test(url.trim())) return;
+    const title = window.prompt('Título do áudio:', 'Áudio complementar') || 'Áudio complementar';
+    editor
+      .chain()
+      .focus()
+      .insertContent(
+        `<blockquote><p><strong>🎧 ${title}:</strong> <a href="${url.trim()}" target="_blank" rel="noopener noreferrer">${url.trim()}</a></p></blockquote>`,
+      )
+      .run();
+    setShowInsert(false);
+  };
+
+  const insertMaterial = () => {
+    const url = window.prompt('URL do material complementar (PDF, slides, artigo):');
+    if (!url || !/^https?:\/\//i.test(url.trim())) return;
+    const title =
+      window.prompt('Título do material:', 'Material complementar (PDF)') ||
+      'Material complementar';
+    editor
+      .chain()
+      .focus()
+      .insertContent(
+        `<blockquote><p><strong>📎 Material complementar:</strong> <a href="${url.trim()}" target="_blank" rel="noopener noreferrer">${title}</a></p></blockquote>`,
+      )
+      .run();
     setShowInsert(false);
   };
 
@@ -225,6 +257,20 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
                 className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-slate-100 cursor-pointer"
               >
                 <Video className="h-3.5 w-3.5 text-sky-600" /> Vídeo / Aula
+              </button>
+              <button
+                type="button"
+                onClick={insertAudio}
+                className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-slate-100 cursor-pointer"
+              >
+                <Headphones className="h-3.5 w-3.5 text-indigo-600" /> Áudio / Podcast
+              </button>
+              <button
+                type="button"
+                onClick={insertMaterial}
+                className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-slate-100 cursor-pointer"
+              >
+                <FileDown className="h-3.5 w-3.5 text-teal-600" /> Material complementar
               </button>
               <button
                 type="button"
