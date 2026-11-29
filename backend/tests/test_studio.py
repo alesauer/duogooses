@@ -406,3 +406,140 @@ def test_flexible_direct_modules_and_independent_trails(client, auth_helpers):
     assert sess.status_code in (200, 201)
     del_subj = client.delete(f"/api/v1/builder/subjects/{subj_id}", headers=admin)
     assert del_subj.status_code == 200
+
+
+def test_course_hierarchy_teachers_multi_discipline_trails_and_safety(client, auth_helpers):
+    """Validates Course-first hierarchy, teachers, multi-discipline trails & delete safety."""
+    admin_u = auth_helpers.register("course.admin@org.edu.br", full_name="Admin Curso")
+    auth_helpers.set_global_roles(admin_u["user"]["id"], ["platform_admin"])
+    prof_u = auth_helpers.register("course.prof@org.edu.br", full_name="Prof Curso")
+    auth_helpers.set_global_roles(prof_u["user"]["id"], ["teacher"])
+    admin = auth_helpers.auth_headers(admin_u["access_token"])
+
+    # 1. Create two courses (institution optional!)
+    c1 = client.post(
+        "/api/v1/builder/degree-programs",
+        headers=admin,
+        json={
+            "title": "Sistemas de Informação",
+            "code": "SI",
+            "description": "Bacharelado em SI",
+            "image_url": "https://example.com/si.png",
+            "status": "published",
+        },
+    )
+    assert c1.status_code == 201
+    c1_id = c1.get_json()["id"]
+    assert c1.get_json()["image_url"] == "https://example.com/si.png"
+
+    c2 = client.post(
+        "/api/v1/builder/degree-programs",
+        headers=admin,
+        json={"title": "Direito", "code": "DIR"},
+    )
+    assert c2.status_code == 201
+    c2_id = c2.get_json()["id"]
+
+    # 2. Create 2 disciplines inside Course 1 and 1 inside Course 2
+    s1 = client.post(
+        "/api/v1/builder/subjects",
+        headers=admin,
+        json={"title": "Engenharia de Software", "code": "ESW", "degree_program_id": c1_id},
+    ).get_json()
+    s2 = client.post(
+        "/api/v1/builder/subjects",
+        headers=admin,
+        json={"title": "Banco de Dados", "code": "BD", "degree_program_id": c1_id},
+    ).get_json()
+    s_other = client.post(
+        "/api/v1/builder/subjects",
+        headers=admin,
+        json={"title": "Direito Civil", "code": "DC", "degree_program_id": c2_id},
+    ).get_json()
+
+    m1 = client.post(
+        f"/api/v1/builder/subjects/{s1['id']}/modules", headers=admin, json={"title": "M1 ESW"}
+    ).get_json()
+    m2 = client.post(
+        f"/api/v1/builder/subjects/{s2['id']}/modules", headers=admin, json={"title": "M1 BD"}
+    ).get_json()
+    m_other = client.post(
+        f"/api/v1/builder/subjects/{s_other['id']}/modules", headers=admin, json={"title": "M1 DC"}
+    ).get_json()
+    l1 = client.post(
+        f"/api/v1/builder/modules/{m1['id']}/lessons", headers=admin, json={"title": "Requisitos"}
+    ).get_json()
+
+    # 3. Assign teacher at Course level and Subject level
+    t_resp = client.put(
+        f"/api/v1/builder/degree-programs/{c1_id}/teachers",
+        headers=admin,
+        json={"user_ids": [prof_u["user"]["id"]]},
+    )
+    assert t_resp.status_code == 200
+    assert len(t_resp.get_json()["items"]) == 1
+
+    # 4. Verify catalog rollups on Course 1
+    cat = client.get("/api/v1/builder/catalog", headers=admin).get_json()
+    c1_cat = next(d for d in cat["degree_programs"] if d["id"] == c1_id)
+    assert c1_cat["subject_count"] == 2
+    assert c1_cat["module_count"] == 2
+    assert c1_cat["lesson_count"] == 1
+    assert len(c1_cat["teachers"]) == 1
+
+    # 5. Course-wide trail combining content from BOTH disciplines of Course 1
+    opts = client.get(
+        f"/api/v1/builder/degree-programs/{c1_id}/content-options", headers=admin
+    ).get_json()
+    assert len(opts["subjects"]) == 2
+
+    trail = client.post(
+        "/api/v1/builder/trails",
+        headers=admin,
+        json={"degree_program_id": c1_id, "title": "Trilha Full-Stack SI"},
+    )
+    assert trail.status_code == 201
+    trail_id = trail.get_json()["id"]
+
+    assert (
+        client.post(
+            f"/api/v1/builder/trails/{trail_id}/items",
+            headers=admin,
+            json={"item_type": "lesson", "target_id": l1["id"]},
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(
+            f"/api/v1/builder/trails/{trail_id}/items",
+            headers=admin,
+            json={"item_type": "module", "target_id": m2["id"]},
+        ).status_code
+        == 201
+    )
+    # Cross-course module is rejected
+    bad_item = client.post(
+        f"/api/v1/builder/trails/{trail_id}/items",
+        headers=admin,
+        json={"item_type": "module", "target_id": m_other["id"]},
+    )
+    assert bad_item.status_code == 422
+
+    # 6. Duplicate course
+    dup = client.post(
+        "/api/v1/builder/duplicate",
+        headers=admin,
+        json={"entity_type": "degree_program", "id": c1_id},
+    )
+    assert dup.status_code == 201
+    assert "(Cópia)" in dup.get_json()["title"]
+
+    # 7. Delete safety: course with disciplines cannot be deleted directly (409)
+    del_blocked = client.delete(f"/api/v1/builder/degree-programs/{c1_id}", headers=admin)
+    assert del_blocked.status_code == 409
+    assert del_blocked.get_json()["code"] == "COURSE_HAS_SUBJECTS"
+
+    # Empty course CAN be deleted cleanly
+    client.delete(f"/api/v1/builder/subjects/{s_other['id']}", headers=admin)
+    del_ok = client.delete(f"/api/v1/builder/degree-programs/{c2_id}", headers=admin)
+    assert del_ok.status_code == 200

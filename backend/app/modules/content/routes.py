@@ -68,6 +68,8 @@ class DegreeProgramCreate(BaseModel):
     title: str = Field(min_length=2, max_length=180)
     code: str = Field(default="", max_length=60)
     description: str = Field(default="", max_length=2000)
+    image_url: str = Field(default="", max_length=500)
+    status: Literal["draft", "published", "archived"] = "draft"
 
 
 class SubjectCreate(BaseModel):
@@ -163,7 +165,9 @@ class ReorderPayload(BaseModel):
 
 
 class DuplicatePayload(BaseModel):
-    entity_type: Literal["subject", "unit", "learning_path", "module", "lesson", "activity"]
+    entity_type: Literal[
+        "degree_program", "subject", "unit", "learning_path", "module", "lesson", "activity"
+    ]
     id: str
 
 
@@ -456,6 +460,7 @@ def builder_degree_programs():
                         "title": dp.title,
                         "code": dp.code,
                         "description": dp.description,
+                        "image_url": dp.image_url,
                         "status": dp.status,
                         "created_at": isoformat_utc(dp.created_at),
                     }
@@ -469,13 +474,16 @@ def builder_degree_programs():
         parse_uuid(payload.organization_id, "organization_id") if payload.organization_id else None
     )
     ensure_author_for_org(ctx, org_id)
+    if payload.status == "published" and not ctx.can_publish_in_org(org_id):
+        raise AppError("FORBIDDEN", "Apenas administradores podem publicar cursos.", 403)
 
     dp = DegreeProgram(
         organization_id=org_id,
         title=payload.title.strip(),
         code=payload.code.strip().upper(),
         description=payload.description.strip(),
-        status="published",
+        image_url=payload.image_url.strip(),
+        status=payload.status,
         created_by_id=ctx.user_id,
     )
     db.session.add(dp)
@@ -491,6 +499,7 @@ def builder_degree_programs():
             "title": dp.title,
             "code": dp.code,
             "description": dp.description,
+            "image_url": dp.image_url,
             "status": dp.status,
         }
     ), 201
@@ -525,6 +534,20 @@ def builder_subjects():
         if payload.degree_program_id
         else None
     )
+    if dp_id is not None:
+        dp = db.session.get(DegreeProgram, dp_id)
+        if dp is None:
+            raise AppError("NOT_FOUND", "Curso associado não encontrado.", 404)
+        ensure_author_for_org(ctx, dp.organization_id)
+        if dp.organization_id != org_id:
+            if org_id is None:
+                org_id = dp.organization_id
+            else:
+                raise AppError(
+                    "INVALID_COURSE_SCOPE",
+                    "A disciplina deve pertencer à mesma instituição do curso.",
+                    422,
+                )
 
     subject = Subject(
         organization_id=org_id,
@@ -592,11 +615,21 @@ def builder_subject_detail(subject_id: str):
     if payload.description is not None:
         subject.description = payload.description.strip()
     if payload.degree_program_id is not None:
-        subject.degree_program_id = (
-            parse_uuid(payload.degree_program_id, "degree_program_id")
-            if payload.degree_program_id
-            else None
-        )
+        if payload.degree_program_id:
+            new_dp_id = parse_uuid(payload.degree_program_id, "degree_program_id")
+            dp = db.session.get(DegreeProgram, new_dp_id)
+            if dp is None:
+                raise AppError("NOT_FOUND", "Curso associado não encontrado.", 404)
+            ensure_author_for_org(ctx, dp.organization_id)
+            if dp.organization_id != subject.organization_id:
+                raise AppError(
+                    "INVALID_COURSE_SCOPE",
+                    "Não é possível associar a disciplina a um curso de outra instituição.",
+                    422,
+                )
+            subject.degree_program_id = new_dp_id
+        else:
+            subject.degree_program_id = None
     if payload.icon is not None:
         subject.icon = payload.icon
     if payload.accent_color is not None:

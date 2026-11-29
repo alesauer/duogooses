@@ -32,6 +32,7 @@ from app.modules.content.models import (
     Activity,
     Competency,
     DegreeProgram,
+    DegreeProgramTeacher,
     LearningPath,
     LearningPathItem,
     Lesson,
@@ -180,6 +181,7 @@ def _serialize_degree(dp: DegreeProgram) -> dict[str, Any]:
         "title": dp.title,
         "code": dp.code,
         "description": dp.description,
+        "image_url": dp.image_url,
         "status": dp.status,
         "created_at": isoformat_utc(dp.created_at),
         "updated_at": isoformat_utc(dp.updated_at),
@@ -189,28 +191,28 @@ def _serialize_degree(dp: DegreeProgram) -> dict[str, Any]:
 @studio_blp.route("/catalog", methods=["GET"])
 @require_roles("platform_admin", "org_admin", "teacher")
 def studio_catalog():
-    """Courses + subjects with aggregate counters (single round-trip for the Studio catalog)."""
+    """Courses + subjects with aggregate counters and responsible teachers."""
     ctx = get_current_access()
     degrees = db.session.scalars(
-        select(DegreeProgram).where(tenant_degree_filter(ctx)).order_by(DegreeProgram.title.asc())
+        select(DegreeProgram)
+        .where(tenant_degree_filter(ctx))
+        .order_by(DegreeProgram.updated_at.desc(), DegreeProgram.title.asc())
     ).all()
     subjects = db.session.scalars(
         select(Subject).where(subject_visibility_filter(ctx)).order_by(Subject.updated_at.desc())
     ).all()
 
     subject_ids = [s.id for s in subjects]
+    degree_ids = [d.id for d in degrees]
     unit_rows: dict[uuid.UUID, int] = {}
     module_rows: dict[uuid.UUID, int] = {}
     lesson_rows: dict[uuid.UUID, tuple[int, int]] = {}
     activity_rows: dict[uuid.UUID, int] = {}
     trail_rows: dict[uuid.UUID, int] = {}
     student_rows: dict[uuid.UUID, int] = {}
-    degree_subject_counts: dict[uuid.UUID, int] = {}
-    for s in subjects:
-        if s.degree_program_id:
-            degree_subject_counts[s.degree_program_id] = (
-                degree_subject_counts.get(s.degree_program_id, 0) + 1
-            )
+    subject_teachers_map: dict[uuid.UUID, list[dict[str, Any]]] = {}
+    degree_teachers_map: dict[uuid.UUID, list[dict[str, Any]]] = {}
+    degree_direct_trails: dict[uuid.UUID, int] = {}
 
     if subject_ids:
         for sid, total in db.session.execute(
@@ -267,12 +269,72 @@ def studio_catalog():
         ).all():
             student_rows[sid] = int(total)
 
+        for sid, u in db.session.execute(
+            select(SubjectTeacher.subject_id, User)
+            .join(User, User.id == SubjectTeacher.user_id)
+            .where(SubjectTeacher.subject_id.in_(subject_ids))
+            .order_by(User.full_name.asc())
+        ).all():
+            subject_teachers_map.setdefault(sid, []).append(_serialize_teacher(u))
+
+    if degree_ids:
+        for did, u in db.session.execute(
+            select(DegreeProgramTeacher.degree_program_id, User)
+            .join(User, User.id == DegreeProgramTeacher.user_id)
+            .where(DegreeProgramTeacher.degree_program_id.in_(degree_ids))
+            .order_by(User.full_name.asc())
+        ).all():
+            degree_teachers_map.setdefault(did, []).append(_serialize_teacher(u))
+
+        for did, total in db.session.execute(
+            select(LearningPath.degree_program_id, func.count(LearningPath.id))
+            .where(
+                LearningPath.degree_program_id.in_(degree_ids),
+                LearningPath.subject_id.is_(None),
+            )
+            .group_by(LearningPath.degree_program_id)
+        ).all():
+            if did is not None:
+                degree_direct_trails[did] = int(total)
+
+    # Roll up course-level counters from subjects
+    degree_agg: dict[uuid.UUID, dict[str, int]] = {
+        d.id: {
+            "subject_count": 0,
+            "published_subject_count": 0,
+            "draft_subject_count": 0,
+            "module_count": 0,
+            "lesson_count": 0,
+            "published_lesson_count": 0,
+            "trail_count": degree_direct_trails.get(d.id, 0),
+            "student_count": 0,
+        }
+        for d in degrees
+    }
+    for s in subjects:
+        if s.degree_program_id and s.degree_program_id in degree_agg:
+            agg = degree_agg[s.degree_program_id]
+            agg["subject_count"] += 1
+            if s.status == "published":
+                agg["published_subject_count"] += 1
+            elif s.status != "archived":
+                agg["draft_subject_count"] += 1
+            agg["module_count"] += module_rows.get(s.id, 0)
+            agg["lesson_count"] += lesson_rows.get(s.id, (0, 0))[0]
+            agg["published_lesson_count"] += lesson_rows.get(s.id, (0, 0))[1]
+            agg["trail_count"] += trail_rows.get(s.id, 0)
+            agg["student_count"] += student_rows.get(s.id, 0)
+
     from app.modules.content.service import serialize_subject_summary
 
     return jsonify(
         {
             "degree_programs": [
-                {**_serialize_degree(d), "subject_count": degree_subject_counts.get(d.id, 0)}
+                {
+                    **_serialize_degree(d),
+                    **degree_agg[d.id],
+                    "teachers": degree_teachers_map.get(d.id, []),
+                }
                 for d in degrees
             ],
             "subjects": [
@@ -285,6 +347,7 @@ def studio_catalog():
                     "activity_count": activity_rows.get(s.id, 0),
                     "trail_count": trail_rows.get(s.id, 0),
                     "student_count": student_rows.get(s.id, 0),
+                    "teachers": subject_teachers_map.get(s.id, []),
                 }
                 for s in subjects
             ],
@@ -296,6 +359,8 @@ class DegreeUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=2, max_length=180)
     code: str | None = Field(default=None, max_length=60)
     description: str | None = Field(default=None, max_length=2000)
+    image_url: str | None = Field(default=None, max_length=500)
+    organization_id: str | None = None
     status: Literal["draft", "published", "archived"] | None = None
 
 
@@ -311,18 +376,24 @@ def update_degree_program(degree_id: str):
     if request.method == "DELETE":
         if not ctx.can_publish_in_org(dp.organization_id):
             raise AppError("FORBIDDEN", "Apenas administradores podem excluir cursos.", 403)
-        # Safely detach subjects rather than deleting them
-        linked_subjects = db.session.scalars(
-            select(Subject).where(Subject.degree_program_id == dp.id)
-        ).all()
-        for subj in linked_subjects:
-            subj.degree_program_id = None
+        linked_count = (
+            db.session.scalar(
+                select(func.count(Subject.id)).where(Subject.degree_program_id == dp.id)
+            )
+            or 0
+        )
+        if linked_count > 0:
+            raise AppError(
+                "COURSE_HAS_SUBJECTS",
+                f"Este curso possui {linked_count} disciplina(s) vinculada(s). "
+                "Remova ou mova as disciplinas antes de excluir, ou arquive o curso.",
+                409,
+            )
         record_audit_log(
             "builder.degree_program_deleted",
             "degree_program",
             dp.id,
             organization_id=dp.organization_id,
-            metadata={"detached_subjects": len(linked_subjects)},
         )
         db.session.delete(dp)
         db.session.commit()
@@ -335,6 +406,16 @@ def update_degree_program(degree_id: str):
         dp.code = payload.code.strip().upper()
     if payload.description is not None:
         dp.description = payload.description.strip()
+    if payload.image_url is not None:
+        dp.image_url = payload.image_url.strip()
+    if "organization_id" in payload.model_fields_set:
+        new_org = (
+            parse_uuid(payload.organization_id, "organization_id")
+            if payload.organization_id
+            else None
+        )
+        ensure_author_for_org(ctx, new_org)
+        dp.organization_id = new_org
     if payload.status is not None:
         if payload.status != dp.status and not ctx.can_publish_in_org(dp.organization_id):
             raise AppError("FORBIDDEN", "Apenas administradores alteram o status do curso.", 403)
@@ -347,6 +428,107 @@ def update_degree_program(degree_id: str):
     )
     db.session.commit()
     return jsonify(_serialize_degree(dp)), 200
+
+
+@studio_blp.route("/degree-programs/<degree_id>/teachers", methods=["GET", "PUT"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def degree_program_teachers(degree_id: str):
+    ctx = get_current_access()
+    dp = db.session.get(DegreeProgram, parse_uuid(degree_id, "degree_id"))
+    if dp is None:
+        raise AppError("NOT_FOUND", "Curso não encontrado.", 404)
+    ensure_author_for_org(ctx, dp.organization_id)
+
+    if request.method == "PUT":
+        if not ctx.can_publish_in_org(dp.organization_id):
+            raise AppError(
+                "FORBIDDEN", "Apenas administradores definem os professores do curso.", 403
+            )
+        payload = TeachersPayload.model_validate(request.get_json(silent=True) or {})
+        wanted = {parse_uuid(i, "user_ids[]") for i in payload.user_ids}
+        allowed = {u.id for u in _teacher_candidates(ctx, dp.organization_id)}
+        if not wanted.issubset(allowed):
+            raise AppError(
+                "INVALID_TEACHER",
+                "Os professores devem pertencer ao escopo organizacional do curso.",
+                422,
+            )
+        existing = db.session.scalars(
+            select(DegreeProgramTeacher).where(DegreeProgramTeacher.degree_program_id == dp.id)
+        ).all()
+        for row in existing:
+            db.session.delete(row)
+        db.session.flush()
+        for uid in sorted(wanted):
+            db.session.add(DegreeProgramTeacher(degree_program_id=dp.id, user_id=uid))
+        record_audit_log(
+            "builder.degree_teachers_updated",
+            "degree_program",
+            dp.id,
+            organization_id=dp.organization_id,
+            metadata={"count": len(wanted)},
+        )
+        db.session.commit()
+
+    users = db.session.scalars(
+        select(User)
+        .join(DegreeProgramTeacher, DegreeProgramTeacher.user_id == User.id)
+        .where(DegreeProgramTeacher.degree_program_id == dp.id)
+        .order_by(User.full_name.asc())
+    ).all()
+    return jsonify({"items": [_serialize_teacher(u) for u in users]}), 200
+
+
+@studio_blp.route("/degree-programs/<degree_id>/content-options", methods=["GET"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def degree_program_content_options(degree_id: str):
+    """Returns subjects -> modules -> lessons of a course for multi-discipline trail composition."""
+    ctx = get_current_access()
+    dp = db.session.get(DegreeProgram, parse_uuid(degree_id, "degree_id"))
+    if dp is None:
+        raise AppError("NOT_FOUND", "Curso não encontrado.", 404)
+    ensure_author_for_org(ctx, dp.organization_id)
+
+    subjs = db.session.scalars(
+        select(Subject)
+        .options(
+            selectinload(Subject.units).selectinload(Unit.modules).selectinload(Module.lessons),
+            selectinload(Subject.modules).selectinload(Module.lessons),
+        )
+        .where(Subject.degree_program_id == dp.id, Subject.status != "archived")
+        .order_by(Subject.title.asc())
+    ).all()
+
+    items_out = []
+    for subj in subjs:
+        unit_title_map = {u.id: u.title for u in subj.units}
+        mods_out = []
+        for mod in sorted(subj.modules, key=lambda m: (m.unit_id is None, m.position)):
+            mods_out.append(
+                {
+                    "id": str(mod.id),
+                    "title": mod.title,
+                    "unit_title": unit_title_map.get(mod.unit_id) if mod.unit_id else None,
+                    "lessons": [
+                        {
+                            "id": str(ls.id),
+                            "title": ls.title,
+                            "status": ls.status,
+                            "estimated_minutes": ls.estimated_minutes,
+                        }
+                        for ls in sorted(mod.lessons, key=lambda x: x.position)
+                    ],
+                }
+            )
+        items_out.append(
+            {
+                "subject_id": str(subj.id),
+                "subject_title": subj.title,
+                "subject_code": subj.code,
+                "modules": mods_out,
+            }
+        )
+    return jsonify({"degree_program_id": str(dp.id), "subjects": items_out}), 200
 
 
 @studio_blp.route("/subjects/<subject_id>/restore", methods=["POST"])
@@ -800,7 +982,43 @@ def _clone_unit(unit: Unit, position: int, ctx, *, title: str) -> Unit:
 
 
 def duplicate_any(entity_type: str, entity_id: uuid.UUID, ctx: UserAccessContext) -> dict[str, Any]:
-    """Deep-duplicates unit/learning_path/module/lesson/activity (subject keeps bundle copy)."""
+    """Deep-duplicates course/subject/unit/learning_path/module/lesson/activity."""
+    if entity_type == "degree_program":
+        dp = db.session.get(DegreeProgram, entity_id)
+        if dp is None:
+            raise AppError("NOT_FOUND", "Curso não encontrado.", 404)
+        ensure_author_for_org(ctx, dp.organization_id)
+        clone_dp = DegreeProgram(
+            organization_id=dp.organization_id,
+            title=_copy_title(dp.title, 180),
+            code=f"{dp.code[:52]}-COPY" if dp.code else "",
+            description=dp.description,
+            image_url=dp.image_url,
+            status="draft",
+            created_by_id=ctx.user_id,
+        )
+        db.session.add(clone_dp)
+        db.session.flush()
+        orig_subjects = db.session.scalars(
+            select(Subject).where(Subject.degree_program_id == dp.id)
+        ).all()
+        for subj in orig_subjects:
+            bundle = export_subject_bundle(subj.id, ctx)
+            imported = import_subject_bundle(bundle, ctx, organization_id=dp.organization_id)
+            imported.degree_program_id = clone_dp.id
+            imported.accent_color = subj.accent_color
+            imported.icon = subj.icon
+            imported.image_url = subj.image_url
+        record_audit_log(
+            "builder.degree_program_duplicated",
+            "degree_program",
+            dp.id,
+            organization_id=dp.organization_id,
+            metadata={"clone_id": str(clone_dp.id)},
+        )
+        db.session.commit()
+        return _serialize_degree(clone_dp)
+
     if entity_type == "subject":
         subj, org_id = resolve_subject_org_id(entity_id)
         bundle = export_subject_bundle(entity_id, ctx)
@@ -937,7 +1155,8 @@ def duplicate_any(entity_type: str, entity_id: uuid.UUID, ctx: UserAccessContext
 
 
 class TrailCreate(BaseModel):
-    subject_id: str
+    subject_id: str | None = None
+    degree_program_id: str | None = None
     title: str = Field(min_length=2, max_length=180)
     description: str = Field(default="", max_length=2000)
     image_url: str = Field(default="", max_length=500)
@@ -1025,6 +1244,7 @@ def _serialize_trail(lp: LearningPath, *, include_items: bool = False) -> dict[s
 
     data: dict[str, Any] = {
         "id": str(lp.id),
+        "degree_program_id": str(lp.degree_program_id) if lp.degree_program_id else None,
         "subject_id": str(lp.subject_id) if lp.subject_id else None,
         "title": lp.title,
         "description": lp.description,
@@ -1074,6 +1294,7 @@ def studio_trails():
     ctx = get_current_access()
     if request.method == "GET":
         subject_raw = request.args.get("subject_id")
+        degree_raw = request.args.get("degree_program_id")
         query = (
             select(LearningPath)
             .options(
@@ -1082,36 +1303,75 @@ def studio_trails():
                 .selectinload(Module.lessons),
                 selectinload(LearningPath.items).selectinload(LearningPathItem.lesson),
             )
-            .join(Subject, Subject.id == LearningPath.subject_id)
-            .where(subject_visibility_filter(ctx))
+            .outerjoin(Subject, Subject.id == LearningPath.subject_id)
         )
         if subject_raw:
             sid = parse_uuid(subject_raw, "subject_id")
             _, org_id = resolve_subject_org_id(sid)
             ensure_author_for_org(ctx, org_id)
             query = query.where(LearningPath.subject_id == sid)
+        elif degree_raw:
+            did = parse_uuid(degree_raw, "degree_program_id")
+            dp = db.session.get(DegreeProgram, did)
+            if dp is None:
+                raise AppError("NOT_FOUND", "Curso não encontrado.", 404)
+            ensure_author_for_org(ctx, dp.organization_id)
+            query = query.where(
+                or_(
+                    LearningPath.degree_program_id == did,
+                    Subject.degree_program_id == did,
+                )
+            )
+        else:
+            if not ctx.is_platform_admin:
+                if ctx.allowed_org_ids:
+                    query = query.where(
+                        or_(
+                            LearningPath.organization_id.is_(None),
+                            LearningPath.organization_id.in_(ctx.allowed_org_ids),
+                        )
+                    )
+                else:
+                    query = query.where(LearningPath.organization_id.is_(None))
         trails = db.session.scalars(
             query.order_by(LearningPath.position.asc(), LearningPath.created_at.asc())
         ).all()
         return jsonify({"items": [_serialize_trail(t) for t in trails]}), 200
 
     payload = TrailCreate.model_validate(request.get_json(silent=True) or {})
-    sid = parse_uuid(payload.subject_id, "subject_id")
-    _, org_id = resolve_subject_org_id(sid)
+    if not payload.subject_id and not payload.degree_program_id:
+        raise AppError(
+            "VALIDATION_ERROR", "Informe subject_id ou degree_program_id para criar a trilha.", 422
+        )
+    sid: uuid.UUID | None = None
+    did: uuid.UUID | None = None
+    org_id: uuid.UUID | None = None
+    if payload.subject_id:
+        sid = parse_uuid(payload.subject_id, "subject_id")
+        subj, org_id = resolve_subject_org_id(sid)
+        did = subj.degree_program_id
+    if payload.degree_program_id:
+        did = parse_uuid(payload.degree_program_id, "degree_program_id")
+        dp = db.session.get(DegreeProgram, did)
+        if dp is None:
+            raise AppError("NOT_FOUND", "Curso não encontrado.", 404)
+        org_id = dp.organization_id
     ensure_author_for_org(ctx, org_id)
     if payload.status == "published" and not ctx.can_publish_in_org(org_id):
         raise AppError("FORBIDDEN", "Apenas administradores podem publicar trilhas.", 403)
 
+    pos_filter = (
+        LearningPath.subject_id == sid if sid is not None else LearningPath.degree_program_id == did
+    )
     next_pos = (
         db.session.scalar(
-            select(func.coalesce(func.max(LearningPath.position), -1)).where(
-                LearningPath.subject_id == sid
-            )
+            select(func.coalesce(func.max(LearningPath.position), -1)).where(pos_filter)
         )
         + 1
     )
     lp = LearningPath(
         organization_id=org_id,
+        degree_program_id=did,
         subject_id=sid,
         unit_id=None,
         title=payload.title.strip(),
@@ -1202,8 +1462,18 @@ def studio_trail_add_item(trail_id: str):
         mod = db.session.get(Module, target_uuid)
         if mod is None:
             raise AppError("NOT_FOUND", "Módulo não encontrado.", 404)
+        mod_subj, mod_org = resolve_subject_org_id(mod.subject_id)
+        ensure_author_for_org(ctx, mod_org)
         if lp.subject_id and mod.subject_id != lp.subject_id:
             raise AppError("INVALID_ITEM", "O módulo deve pertencer à disciplina da trilha.", 422)
+        if (
+            not lp.subject_id
+            and lp.degree_program_id
+            and mod_subj.degree_program_id != lp.degree_program_id
+        ):
+            raise AppError(
+                "INVALID_ITEM", "O módulo deve pertencer a uma disciplina deste curso.", 422
+            )
         exists = db.session.scalar(
             select(LearningPathItem.id).where(
                 LearningPathItem.learning_path_id == tid,
@@ -1217,8 +1487,18 @@ def studio_trail_add_item(trail_id: str):
         lesson = db.session.get(Lesson, target_uuid)
         if lesson is None:
             raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
-        if lp.subject_id and lesson_subject_id(lesson) != lp.subject_id:
+        ls_subj = resolve_lesson_subject(lesson)
+        ensure_author_for_org(ctx, ls_subj.organization_id)
+        if lp.subject_id and ls_subj.id != lp.subject_id:
             raise AppError("INVALID_ITEM", "A lição deve pertencer à disciplina da trilha.", 422)
+        if (
+            not lp.subject_id
+            and lp.degree_program_id
+            and ls_subj.degree_program_id != lp.degree_program_id
+        ):
+            raise AppError(
+                "INVALID_ITEM", "A lição deve pertencer a uma disciplina deste curso.", 422
+            )
         exists = db.session.scalar(
             select(LearningPathItem.id).where(
                 LearningPathItem.learning_path_id == tid,

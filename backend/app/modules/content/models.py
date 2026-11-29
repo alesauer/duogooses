@@ -35,6 +35,7 @@ class DegreeProgram(Base):
     title: Mapped[str] = mapped_column(String(180), nullable=False)
     code: Mapped[str] = mapped_column(String(60), nullable=False, default="")
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    image_url: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="draft", index=True)
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -185,6 +186,12 @@ class LearningPath(Base):
     organization_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    degree_program_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("degree_programs.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )
@@ -549,3 +556,23 @@ class ActivityVersion(Base):
     )
 
     lesson_version: Mapped[LessonVersion] = relationship(back_populates="activity_versions")
+
+
+class DegreeProgramTeacher(Base):
+    """Responsible teachers associated with a Course (DegreeProgram)."""
+
+    __tablename__ = "degree_program_teachers"
+
+    degree_program_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("degree_programs.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
