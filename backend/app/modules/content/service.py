@@ -17,6 +17,7 @@ from app.modules.content.models import (
     Competency,
     DegreeProgram,
     LearningPath,
+    LearningPathItem,
     Lesson,
     LessonVersion,
     Module,
@@ -71,8 +72,7 @@ def resolve_subject_org_id(subject_id: uuid.UUID) -> tuple[Subject, uuid.UUID | 
 
 def resolve_lesson_subject(lesson: Lesson) -> Subject:
     mod = db.session.get(Module, lesson.module_id)
-    lp = db.session.get(LearningPath, mod.learning_path_id) if mod else None
-    subj = db.session.get(Subject, lp.subject_id) if lp else None
+    subj = db.session.get(Subject, mod.subject_id) if mod else None
     if subj is None:
         raise AppError("NOT_FOUND", "Disciplina da lição não encontrada.", 404)
     return subj
@@ -129,6 +129,7 @@ def serialize_subject_summary(subject: Subject) -> dict[str, Any]:
         "description": subject.description,
         "icon": subject.icon,
         "accent_color": subject.accent_color,
+        "image_url": subject.image_url,
         "license_type": subject.license_type,
         "is_reusable": subject.is_reusable,
         "status": subject.status,
@@ -237,6 +238,61 @@ def serialize_lesson_summary(lesson: Lesson) -> dict[str, Any]:
     }
 
 
+def _serialize_module_for_tree(
+    mod: Module,
+    ctx: UserAccessContext,
+    *,
+    author_view: bool,
+    light: bool,
+    completed_ids: set[uuid.UUID],
+    trail_ref_counts: dict[uuid.UUID, int],
+) -> dict[str, Any] | None:
+    lessons_out = []
+    for ls in sorted(mod.lessons, key=lambda x: x.position):
+        if not author_view and ls.status != "published":
+            continue
+        if author_view and light:
+            item = serialize_lesson_summary(ls)
+            item["trail_count"] = trail_ref_counts.get(ls.id, 0)
+            lessons_out.append(item)
+        elif author_view:
+            item = serialize_lesson_author(ls, include_activities=True)
+            item["trail_count"] = trail_ref_counts.get(ls.id, 0)
+            lessons_out.append(item)
+        else:
+            lessons_out.append(
+                {
+                    "id": str(ls.id),
+                    "module_id": str(ls.module_id),
+                    "title": ls.title,
+                    "summary": ls.summary,
+                    "objective": ls.objective,
+                    "estimated_minutes": ls.estimated_minutes,
+                    "position": ls.position,
+                    "version_number": ls.version_number,
+                    "published_version_id": (
+                        str(ls.published_version_id) if ls.published_version_id else None
+                    ),
+                    "activity_count": len(ls.activities),
+                    "difficulty": ls.difficulty,
+                    **lesson_lock_state(ls, ctx, completed_ids),
+                }
+            )
+    if not author_view and not lessons_out:
+        return None
+    return {
+        "id": str(mod.id),
+        "subject_id": str(mod.subject_id),
+        "unit_id": str(mod.unit_id) if mod.unit_id else None,
+        "learning_path_id": str(mod.learning_path_id) if mod.learning_path_id else None,
+        "title": mod.title,
+        "description": mod.description,
+        "position": mod.position,
+        "status": mod.status,
+        "lessons": lessons_out,
+    }
+
+
 def build_subject_tree(
     subject_id: uuid.UUID,
     ctx: UserAccessContext,
@@ -249,10 +305,18 @@ def build_subject_tree(
         .options(
             selectinload(Subject.competencies),
             selectinload(Subject.units)
+            .selectinload(Unit.modules)
+            .selectinload(Module.lessons)
+            .selectinload(Lesson.activities),
+            selectinload(Subject.units)
             .selectinload(Unit.learning_paths)
             .selectinload(LearningPath.modules)
             .selectinload(Module.lessons)
             .selectinload(Lesson.activities),
+            selectinload(Subject.modules)
+            .selectinload(Module.lessons)
+            .selectinload(Lesson.activities),
+            selectinload(Subject.learning_paths).selectinload(LearningPath.items),
         )
         .where(Subject.id == subject_id)
     )
@@ -271,70 +335,67 @@ def build_subject_tree(
     if not author_view:
         completed_ids = completed_lesson_ids(ctx.user_id)
 
+    trail_ref_counts: dict[uuid.UUID, int] = {}
+    if author_view:
+        for lid, cnt in db.session.execute(
+            select(LearningPathItem.lesson_id, func.count(LearningPathItem.id))
+            .where(LearningPathItem.lesson_id.is_not(None))
+            .group_by(LearningPathItem.lesson_id)
+        ).all():
+            if lid is not None:
+                trail_ref_counts[lid] = int(cnt)
+
     units_out = []
     for unit in sorted(subject.units, key=lambda u: u.position):
+        # Canonical modules directly under this optional unit
+        unit_modules_out = []
+        for mod in sorted(unit.modules, key=lambda m: m.position):
+            m_ser = _serialize_module_for_tree(
+                mod,
+                ctx,
+                author_view=author_view,
+                light=light,
+                completed_ids=completed_ids,
+                trail_ref_counts=trail_ref_counts,
+            )
+            if m_ser is not None:
+                unit_modules_out.append(m_ser)
+
+        # Legacy learning_paths under unit kept for backward compatibility
         paths_out = []
         for path in sorted(unit.learning_paths, key=lambda p: p.position):
             if not author_view and path.status == "archived":
                 continue
-            modules_out = []
+            path_mods_out = []
             for mod in sorted(path.modules, key=lambda m: m.position):
-                lessons_out = []
-                for ls in sorted(mod.lessons, key=lambda x: x.position):
-                    if not author_view and ls.status != "published":
-                        continue
-                    if author_view and light:
-                        lessons_out.append(serialize_lesson_summary(ls))
-                    elif author_view:
-                        lessons_out.append(serialize_lesson_author(ls, include_activities=True))
-                    else:
-                        lessons_out.append(
-                            {
-                                "id": str(ls.id),
-                                "module_id": str(ls.module_id),
-                                "title": ls.title,
-                                "summary": ls.summary,
-                                "objective": ls.objective,
-                                "estimated_minutes": ls.estimated_minutes,
-                                "position": ls.position,
-                                "version_number": ls.version_number,
-                                "published_version_id": (
-                                    str(ls.published_version_id)
-                                    if ls.published_version_id
-                                    else None
-                                ),
-                                "activity_count": len(ls.activities),
-                                "difficulty": ls.difficulty,
-                                **lesson_lock_state(ls, ctx, completed_ids),
-                            }
-                        )
-                if not author_view and not lessons_out:
-                    continue
-                modules_out.append(
-                    {
-                        "id": str(mod.id),
-                        "learning_path_id": str(mod.learning_path_id),
-                        "title": mod.title,
-                        "description": mod.description,
-                        "position": mod.position,
-                        "status": mod.status,
-                        "lessons": lessons_out,
-                    }
+                m_ser = _serialize_module_for_tree(
+                    mod,
+                    ctx,
+                    author_view=author_view,
+                    light=light,
+                    completed_ids=completed_ids,
+                    trail_ref_counts=trail_ref_counts,
                 )
-            if not author_view and not modules_out:
+                if m_ser is not None:
+                    path_mods_out.append(m_ser)
+            if not author_view and not path_mods_out:
                 continue
             paths_out.append(
                 {
                     "id": str(path.id),
-                    "unit_id": str(path.unit_id),
-                    "subject_id": str(path.subject_id),
+                    "unit_id": str(path.unit_id) if path.unit_id else None,
+                    "subject_id": str(path.subject_id) if path.subject_id else None,
                     "title": path.title,
                     "description": path.description,
                     "position": path.position,
                     "status": path.status,
-                    "modules": modules_out,
+                    "modules": path_mods_out,
                 }
             )
+
+        if not author_view and not unit_modules_out and not paths_out:
+            continue
+
         units_out.append(
             {
                 "id": str(unit.id),
@@ -343,7 +404,43 @@ def build_subject_tree(
                 "description": unit.description,
                 "position": unit.position,
                 "status": unit.status,
+                "modules": unit_modules_out,
                 "learning_paths": paths_out,
+            }
+        )
+
+    # Direct root modules (unit_id IS NULL)
+    root_modules_out = []
+    for mod in sorted((m for m in subject.modules if m.unit_id is None), key=lambda m: m.position):
+        m_ser = _serialize_module_for_tree(
+            mod,
+            ctx,
+            author_view=author_view,
+            light=light,
+            completed_ids=completed_ids,
+            trail_ref_counts=trail_ref_counts,
+        )
+        if m_ser is not None:
+            root_modules_out.append(m_ser)
+
+    # Independent learning trails scoped to this subject
+    trails_out = []
+    for lp in sorted(subject.learning_paths, key=lambda p: p.position):
+        if not author_view and lp.status != "published":
+            continue
+        trails_out.append(
+            {
+                "id": str(lp.id),
+                "subject_id": str(lp.subject_id) if lp.subject_id else None,
+                "title": lp.title,
+                "description": lp.description,
+                "image_url": lp.image_url,
+                "objective": lp.objective,
+                "target_audience": lp.target_audience,
+                "difficulty": lp.difficulty,
+                "status": lp.status,
+                "position": lp.position,
+                "item_count": len(lp.items),
             }
         )
 
@@ -360,6 +457,8 @@ def build_subject_tree(
             for c in subject.competencies
         ],
         "units": units_out,
+        "modules": root_modules_out,
+        "trails": trails_out,
     }
 
 
@@ -530,6 +629,7 @@ def reorder_children(
     ctx: UserAccessContext,
 ) -> list[dict[str, Any]]:
     org_id: uuid.UUID | None = None
+    extra_filters: list[Any] = []
     if entity_type == "unit":
         parent = db.session.get(Subject, parent_id)
         if parent is None:
@@ -537,23 +637,42 @@ def reorder_children(
         org_id = parent.organization_id
         model, col = Unit, Unit.subject_id
     elif entity_type == "learning_path":
-        parent = db.session.get(Unit, parent_id)
-        if parent is None:
-            raise AppError("NOT_FOUND", "Unidade não encontrada.", 404)
-        _, org_id = resolve_subject_org_id(parent.subject_id)
-        model, col = LearningPath, LearningPath.unit_id
+        parent = db.session.get(Subject, parent_id)
+        if parent is not None:
+            org_id = parent.organization_id
+            model, col = LearningPath, LearningPath.subject_id
+        else:
+            unit_parent = db.session.get(Unit, parent_id)
+            if unit_parent is None:
+                raise AppError("NOT_FOUND", "Container de trilhas não encontrado.", 404)
+            _, org_id = resolve_subject_org_id(unit_parent.subject_id)
+            model, col = LearningPath, LearningPath.unit_id
     elif entity_type == "module":
-        parent = db.session.get(LearningPath, parent_id)
-        if parent is None:
-            raise AppError("NOT_FOUND", "Trilha não encontrada.", 404)
-        _, org_id = resolve_subject_org_id(parent.subject_id)
-        model, col = Module, Module.learning_path_id
+        unit_parent = db.session.get(Unit, parent_id)
+        if unit_parent is not None:
+            _, org_id = resolve_subject_org_id(unit_parent.subject_id)
+            model, col = Module, Module.unit_id
+        else:
+            subj_parent = db.session.get(Subject, parent_id)
+            if subj_parent is not None:
+                org_id = subj_parent.organization_id
+                model, col = Module, Module.subject_id
+                extra_filters.append(Module.unit_id.is_(None))
+            else:
+                lp_parent = db.session.get(LearningPath, parent_id)
+                if lp_parent is None:
+                    raise AppError("NOT_FOUND", "Container de módulos não encontrado.", 404)
+                _, org_id = (
+                    resolve_subject_org_id(lp_parent.subject_id)
+                    if lp_parent.subject_id
+                    else (None, lp_parent.organization_id)
+                )
+                model, col = Module, Module.learning_path_id
     elif entity_type == "lesson":
         parent = db.session.get(Module, parent_id)
         if parent is None:
             raise AppError("NOT_FOUND", "Módulo não encontrado.", 404)
-        lp = db.session.get(LearningPath, parent.learning_path_id)
-        _, org_id = resolve_subject_org_id(lp.subject_id) if lp else (None, None)
+        _, org_id = resolve_subject_org_id(parent.subject_id)
         model, col = Lesson, Lesson.module_id
     elif entity_type == "activity":
         parent = db.session.get(Lesson, parent_id)
@@ -566,7 +685,7 @@ def reorder_children(
 
     ensure_author_for_org(ctx, org_id)
 
-    children = db.session.scalars(select(model).where(col == parent_id)).all()
+    children = db.session.scalars(select(model).where(col == parent_id, *extra_filters)).all()
     by_id = {c.id: c for c in children}
     if set(ordered_ids) != set(by_id.keys()) or len(ordered_ids) != len(by_id):
         raise AppError(
@@ -712,6 +831,68 @@ def import_subject_bundle(
             comp_map[str(c_data["id"])] = comp
         comp_map[c_code] = comp
 
+    def _import_module(
+        m_data: dict[str, Any],
+        *,
+        m_idx: int,
+        unit_id: uuid.UUID | None,
+        lp_id: uuid.UUID | None,
+    ) -> Module:
+        mod = Module(
+            subject_id=subject.id,
+            unit_id=unit_id,
+            learning_path_id=lp_id,
+            title=str(m_data.get("title", f"Módulo {m_idx + 1}"))[:180],
+            description=str(m_data.get("description", "")),
+            position=m_idx,
+            status="draft",
+            created_by_id=ctx.user_id,
+        )
+        db.session.add(mod)
+        db.session.flush()
+
+        for l_idx, l_data in enumerate(m_data.get("lessons", [])):
+            lesson = Lesson(
+                module_id=mod.id,
+                title=str(l_data.get("title", f"Lição {l_idx + 1}"))[:200],
+                summary=str(l_data.get("summary", "")),
+                objective=str(l_data.get("objective", "")),
+                content_html=str(l_data.get("content_html", "")),
+                estimated_minutes=int(l_data.get("estimated_minutes", 5)),
+                position=l_idx,
+                status="draft",
+                created_by_id=ctx.user_id,
+            )
+            db.session.add(lesson)
+            db.session.flush()
+
+            for a_idx, a_data in enumerate(l_data.get("activities", [])):
+                v_content, v_key = validate_activity_contract(
+                    a_data["activity_type"],
+                    a_data["content_payload"],
+                    a_data["answer_key"],
+                )
+                comp_ref = a_data.get("competency_id") or a_data.get("competency_code")
+                comp_obj = comp_map.get(str(comp_ref)) if comp_ref else None
+                db.session.add(
+                    Activity(
+                        lesson_id=lesson.id,
+                        competency_id=comp_obj.id if comp_obj else None,
+                        activity_type=a_data["activity_type"],
+                        difficulty=str(a_data.get("difficulty", "medium")),
+                        bloom_level=str(a_data.get("bloom_level", "understand")),
+                        prompt=str(a_data["prompt"]),
+                        instruction=str(a_data.get("instruction", "")),
+                        content_payload=v_content,
+                        answer_key=v_key,
+                        explanation=str(a_data.get("explanation", "")),
+                        position=a_idx,
+                        ai_generated=bool(a_data.get("ai_generated", False)),
+                        created_by_id=ctx.user_id,
+                    )
+                )
+        return mod
+
     for u_idx, u_data in enumerate(subj_data.get("units", [])):
         unit = Unit(
             subject_id=subject.id,
@@ -724,71 +905,41 @@ def import_subject_bundle(
         db.session.add(unit)
         db.session.flush()
 
-        for p_idx, p_data in enumerate(u_data.get("learning_paths", [])):
-            lp = LearningPath(
-                unit_id=unit.id,
-                subject_id=subject.id,
-                title=str(p_data.get("title", f"Trilha {p_idx + 1}"))[:180],
-                description=str(p_data.get("description", "")),
-                position=p_idx,
-                status="draft",
-                created_by_id=ctx.user_id,
-            )
-            db.session.add(lp)
-            db.session.flush()
-
-            for m_idx, m_data in enumerate(p_data.get("modules", [])):
-                mod = Module(
-                    learning_path_id=lp.id,
-                    title=str(m_data.get("title", f"Módulo {m_idx + 1}"))[:180],
-                    description=str(m_data.get("description", "")),
-                    position=m_idx,
+        # New flexible format: modules directly inside unit
+        direct_unit_mods = u_data.get("modules", [])
+        if direct_unit_mods:
+            for m_idx, m_data in enumerate(direct_unit_mods):
+                _import_module(m_data, m_idx=m_idx, unit_id=unit.id, lp_id=None)
+        else:
+            # Legacy v1.0 format: units -> learning_paths -> modules
+            for p_idx, p_data in enumerate(u_data.get("learning_paths", [])):
+                lp = LearningPath(
+                    organization_id=organization_id,
+                    unit_id=unit.id,
+                    subject_id=subject.id,
+                    title=str(p_data.get("title", f"Trilha {p_idx + 1}"))[:180],
+                    description=str(p_data.get("description", "")),
+                    position=p_idx,
                     status="draft",
                     created_by_id=ctx.user_id,
                 )
-                db.session.add(mod)
+                db.session.add(lp)
                 db.session.flush()
 
-                for l_idx, l_data in enumerate(m_data.get("lessons", [])):
-                    lesson = Lesson(
-                        module_id=mod.id,
-                        title=str(l_data.get("title", f"Lição {l_idx + 1}"))[:200],
-                        summary=str(l_data.get("summary", "")),
-                        objective=str(l_data.get("objective", "")),
-                        content_html=str(l_data.get("content_html", "")),
-                        estimated_minutes=int(l_data.get("estimated_minutes", 5)),
-                        position=l_idx,
-                        status="draft",
-                        created_by_id=ctx.user_id,
+                for m_idx, m_data in enumerate(p_data.get("modules", [])):
+                    mod = _import_module(m_data, m_idx=m_idx, unit_id=unit.id, lp_id=lp.id)
+                    db.session.add(
+                        LearningPathItem(
+                            learning_path_id=lp.id,
+                            item_type="module",
+                            module_id=mod.id,
+                            position=m_idx,
+                        )
                     )
-                    db.session.add(lesson)
-                    db.session.flush()
 
-                    for a_idx, a_data in enumerate(l_data.get("activities", [])):
-                        v_content, v_key = validate_activity_contract(
-                            a_data["activity_type"],
-                            a_data["content_payload"],
-                            a_data["answer_key"],
-                        )
-                        comp_ref = a_data.get("competency_id") or a_data.get("competency_code")
-                        comp_obj = comp_map.get(str(comp_ref)) if comp_ref else None
-                        db.session.add(
-                            Activity(
-                                lesson_id=lesson.id,
-                                competency_id=comp_obj.id if comp_obj else None,
-                                activity_type=a_data["activity_type"],
-                                difficulty=str(a_data.get("difficulty", "medium")),
-                                bloom_level=str(a_data.get("bloom_level", "understand")),
-                                prompt=str(a_data["prompt"]),
-                                instruction=str(a_data.get("instruction", "")),
-                                content_payload=v_content,
-                                answer_key=v_key,
-                                explanation=str(a_data.get("explanation", "")),
-                                position=a_idx,
-                                ai_generated=bool(a_data.get("ai_generated", False)),
-                                created_by_id=ctx.user_id,
-                            )
-                        )
+    # Root direct modules (no unit)
+    for m_idx, m_data in enumerate(subj_data.get("modules", [])):
+        _import_module(m_data, m_idx=m_idx, unit_id=None, lp_id=None)
 
     record_audit_log(
         "content.subject_imported",

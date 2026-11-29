@@ -197,4 +197,206 @@ def test_move_and_deep_duplicate(client, auth_helpers):
     assert len(tree["units"]) == 3
     cloned_unit = tree["units"][2]
     assert "(Cópia)" in cloned_unit["title"]
-    assert len(cloned_unit["learning_paths"][0]["modules"][0]["lessons"]) == 1
+    assert len(cloned_unit["modules"][0]["lessons"]) == 1
+
+
+def test_flexible_direct_modules_and_independent_trails(client, auth_helpers):
+    """Validates direct subject modules (unit optional) and non-duplicating independent trails."""
+    admin_u = auth_helpers.register("flex.admin@org.edu.br", full_name="Admin Flex")
+    auth_helpers.set_global_roles(admin_u["user"]["id"], ["platform_admin"])
+    student_u = auth_helpers.register("flex.student@org.edu.br", full_name="Aluno Flex")
+    admin = auth_helpers.auth_headers(admin_u["access_token"])
+    student = auth_helpers.auth_headers(student_u["access_token"])
+
+    # 1. Create subject & optional unit
+    subj_resp = client.post(
+        "/api/v1/builder/subjects",
+        json={"title": "Metodologia Científica", "code": "MET101"},
+        headers=admin,
+    )
+    assert subj_resp.status_code == 201
+    subj_id = subj_resp.get_json()["id"]
+
+    # 2. Create module DIRECTLY in subject (no unit, no trail!)
+    direct_mod_resp = client.post(
+        f"/api/v1/builder/subjects/{subj_id}/modules",
+        json={"title": "Módulo Direto A"},
+        headers=admin,
+    )
+    assert direct_mod_resp.status_code == 201
+    direct_mod_id = direct_mod_resp.get_json()["id"]
+    assert direct_mod_resp.get_json()["unit_id"] is None
+
+    # 3. Create optional unit + module directly inside unit (no trail!)
+    unit_resp = client.post(
+        f"/api/v1/builder/subjects/{subj_id}/units",
+        json={"title": "Unidade Opcional 1"},
+        headers=admin,
+    )
+    assert unit_resp.status_code == 201
+    unit_id = unit_resp.get_json()["id"]
+
+    unit_mod_resp = client.post(
+        f"/api/v1/builder/units/{unit_id}/modules",
+        json={"title": "Módulo na Unidade"},
+        headers=admin,
+    )
+    assert unit_mod_resp.status_code == 201
+    unit_mod_id = unit_mod_resp.get_json()["id"]
+    assert unit_mod_resp.get_json()["unit_id"] == unit_id
+
+    # 4. Create lessons & activities in both modules, publish one lesson + subject
+    l1_resp = client.post(
+        f"/api/v1/builder/modules/{direct_mod_id}/lessons",
+        json={"title": "Lição Raiz 1", "content_html": "<p>Conteúdo</p>"},
+        headers=admin,
+    )
+    assert l1_resp.status_code == 201
+    l1_id = l1_resp.get_json()["id"]
+
+    l2_resp = client.post(
+        f"/api/v1/builder/modules/{unit_mod_id}/lessons",
+        json={"title": "Lição Unidade 1", "content_html": "<p>Conteúdo U</p>"},
+        headers=admin,
+    )
+    assert l2_resp.status_code == 201
+    l2_id = l2_resp.get_json()["id"]
+
+    act_resp = client.post(
+        f"/api/v1/builder/lessons/{l1_id}/activities",
+        json={
+            "activity_type": "true_false",
+            "prompt": "Ciência exige método?",
+            "content_payload": {"statement": "Ciência exige método."},
+            "answer_key": {"correct": True},
+            "explanation": "Sim.",
+        },
+        headers=admin,
+    )
+    assert act_resp.status_code == 201
+
+    assert (
+        client.post(f"/api/v1/content/subject/{subj_id}/publish", headers=admin).status_code == 200
+    )
+    assert client.post(f"/api/v1/content/lesson/{l1_id}/publish", headers=admin).status_code == 200
+
+    # 5. Verify flexible tree includes both unit.modules and root subject.modules
+    tree = client.get(f"/api/v1/builder/subjects/{subj_id}?light=true", headers=admin).get_json()
+    assert len(tree["modules"]) == 1
+    assert tree["modules"][0]["id"] == direct_mod_id
+    assert len(tree["units"]) == 1
+    assert len(tree["units"][0]["modules"]) == 1
+    assert tree["units"][0]["modules"][0]["id"] == unit_mod_id
+
+    # 6. Move direct module into unit, then move it back to subject root
+    move_in = client.post(
+        "/api/v1/builder/move",
+        json={
+            "entity_type": "module",
+            "id": direct_mod_id,
+            "new_parent_id": unit_id,
+            "target_type": "unit",
+        },
+        headers=admin,
+    )
+    assert move_in.status_code == 200
+    move_out = client.post(
+        "/api/v1/builder/move",
+        json={
+            "entity_type": "module",
+            "id": direct_mod_id,
+            "new_parent_id": subj_id,
+            "target_type": "subject",
+        },
+        headers=admin,
+    )
+    assert move_out.status_code == 200
+
+    # 7. Create an independent Learning Trail referencing both a lesson and a module
+    trail_resp = client.post(
+        "/api/v1/builder/trails",
+        json={
+            "subject_id": subj_id,
+            "title": "Trilha de Revisão",
+            "description": "Revisão rápida para avaliação",
+            "target_audience": "Iniciantes",
+            "difficulty": "easy",
+            "status": "published",
+        },
+        headers=admin,
+    )
+    assert trail_resp.status_code == 201
+    trail_id = trail_resp.get_json()["id"]
+
+    add_l1 = client.post(
+        f"/api/v1/builder/trails/{trail_id}/items",
+        json={"item_type": "lesson", "target_id": l1_id},
+        headers=admin,
+    )
+    assert add_l1.status_code == 201
+    add_m2 = client.post(
+        f"/api/v1/builder/trails/{trail_id}/items",
+        json={"item_type": "module", "target_id": unit_mod_id},
+        headers=admin,
+    )
+    assert add_m2.status_code == 201
+    items = add_m2.get_json()["items"]
+    assert len(items) == 2
+
+    # Duplicate reference is rejected
+    dup_ref = client.post(
+        f"/api/v1/builder/trails/{trail_id}/items",
+        json={"item_type": "lesson", "target_id": l1_id},
+        headers=admin,
+    )
+    assert dup_ref.status_code == 409
+
+    # Reorder trail items
+    reord = client.put(
+        f"/api/v1/builder/trails/{trail_id}/items/reorder",
+        json={"ordered_ids": [items[1]["id"], items[0]["id"]]},
+        headers=admin,
+    )
+    assert reord.status_code == 200
+    assert reord.get_json()["items"][0]["target_id"] == unit_mod_id
+
+    # Updating original lesson reflects dynamically in the trail (zero duplication!)
+    assert (
+        client.patch(
+            f"/api/v1/builder/lessons/{l1_id}",
+            json={"title": "Lição Raiz Atualizada"},
+            headers=admin,
+        ).status_code
+        == 200
+    )
+    trail_after = client.get(f"/api/v1/builder/trails/{trail_id}", headers=admin).get_json()
+    lesson_item = next(i for i in trail_after["items"] if i["target_id"] == l1_id)
+    assert lesson_item["title"] == "Lição Raiz Atualizada"
+
+    # References endpoint detects trail usage
+    refs = client.get(f"/api/v1/builder/lessons/{l1_id}/references", headers=admin).get_json()
+    assert any(t["id"] == trail_id for t in refs["trails"])
+
+    # Student trail endpoint returns ONLY published lessons (l1 is published, l2 is draft)
+    st_trails = client.get(f"/api/v1/trails?subject_id={subj_id}", headers=student)
+    assert st_trails.status_code == 200
+    assert len(st_trails.get_json()["items"]) == 1
+
+    st_trail_detail = client.get(f"/api/v1/trails/{trail_id}", headers=student)
+    assert st_trail_detail.status_code == 200
+    st_items = st_trail_detail.get_json()["items"]
+    # Only the published lesson appears; the module with only a draft lesson is omitted
+    assert len(st_items) == 1
+    assert st_items[0]["item_type"] == "lesson"
+    assert st_items[0]["lesson"]["id"] == l1_id
+
+    # Student progress endpoint includes lessons in direct root modules (no unit/path!)
+    st_prog = client.get("/api/v1/progress/me", headers=student)
+    assert st_prog.status_code == 200
+    assert l1_id in st_prog.get_json()["lessons"]
+
+    # Deleting the trail NEVER deletes referenced modules or lessons!
+    del_trail = client.delete(f"/api/v1/builder/trails/{trail_id}", headers=admin)
+    assert del_trail.status_code == 200
+    assert client.get(f"/api/v1/builder/lessons/{l1_id}", headers=admin).status_code == 200
+    assert client.get(f"/api/v1/builder/lessons/{l2_id}", headers=admin).status_code == 200

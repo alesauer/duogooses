@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -69,6 +70,7 @@ class Subject(Base):
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     icon: Mapped[str] = mapped_column(String(60), nullable=False, default="book-open")
     accent_color: Mapped[str] = mapped_column(String(20), nullable=False, default="#58CC02")
+    image_url: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     license_type: Mapped[str] = mapped_column(String(40), nullable=False, default="institutional")
     is_reusable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="draft", index=True)
@@ -88,6 +90,16 @@ class Subject(Base):
         back_populates="subject",
         cascade="all, delete-orphan",
         order_by="Unit.position",
+    )
+    modules: Mapped[list[Module]] = relationship(
+        back_populates="subject",
+        cascade="all, delete-orphan",
+        order_by="Module.position",
+    )
+    learning_paths: Mapped[list[LearningPath]] = relationship(
+        back_populates="subject",
+        cascade="all, delete-orphan",
+        order_by="LearningPath.position",
     )
     competencies: Mapped[list[Competency]] = relationship(
         back_populates="subject",
@@ -148,32 +160,52 @@ class Unit(Base):
     )
 
     subject: Mapped[Subject] = relationship(back_populates="units")
+    modules: Mapped[list[Module]] = relationship(
+        back_populates="unit",
+        order_by="Module.position",
+        passive_deletes=True,
+    )
     learning_paths: Mapped[list[LearningPath]] = relationship(
         back_populates="unit",
-        cascade="all, delete-orphan",
         order_by="LearningPath.position",
+        passive_deletes=True,
     )
 
 
 class LearningPath(Base):
+    """Independent learning trail referencing existing modules/lessons without duplication."""
+
     __tablename__ = "learning_paths"
-    __table_args__ = (Index("ix_learning_paths_unit_pos", "unit_id", "position"),)
+    __table_args__ = (
+        Index("ix_learning_paths_unit_pos", "unit_id", "position"),
+        Index("ix_learning_paths_subject_pos", "subject_id", "position"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    unit_id: Mapped[uuid.UUID] = mapped_column(
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("units.id", ondelete="CASCADE"),
-        nullable=False,
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=True,
         index=True,
     )
-    subject_id: Mapped[uuid.UUID] = mapped_column(
+    unit_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("units.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    subject_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("subjects.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
     title: Mapped[str] = mapped_column(String(180), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    image_url: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    objective: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    target_audience: Mapped[str] = mapped_column(String(180), nullable=False, default="")
+    difficulty: Mapped[str] = mapped_column(String(20), nullable=False, default="medium")
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="draft")
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -186,17 +218,35 @@ class LearningPath(Base):
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
     )
 
-    unit: Mapped[Unit] = relationship(back_populates="learning_paths")
+    subject: Mapped[Subject | None] = relationship(back_populates="learning_paths")
+    unit: Mapped[Unit | None] = relationship(back_populates="learning_paths")
+    # Legacy relationship kept without delete-orphan so deleting a trail NEVER deletes modules.
     modules: Mapped[list[Module]] = relationship(
         back_populates="learning_path",
-        cascade="all, delete-orphan",
         order_by="Module.position",
+        passive_deletes=True,
+    )
+    items: Mapped[list[LearningPathItem]] = relationship(
+        back_populates="learning_path",
+        cascade="all, delete-orphan",
+        order_by="LearningPathItem.position",
     )
 
 
-class Module(Base):
-    __tablename__ = "modules"
-    __table_args__ = (Index("ix_modules_path_pos", "learning_path_id", "position"),)
+class LearningPathItem(Base):
+    """Ordered reference from an independent LearningPath to an existing Module or Lesson."""
+
+    __tablename__ = "learning_path_items"
+    __table_args__ = (
+        CheckConstraint(
+            "(item_type = 'module' AND module_id IS NOT NULL AND lesson_id IS NULL) OR "
+            "(item_type = 'lesson' AND lesson_id IS NOT NULL AND module_id IS NULL)",
+            name="ck_lp_items_type_target",
+        ),
+        Index("ix_lp_items_path_pos", "learning_path_id", "position"),
+        UniqueConstraint("learning_path_id", "module_id", name="uq_lp_item_module"),
+        UniqueConstraint("learning_path_id", "lesson_id", name="uq_lp_item_lesson"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     learning_path_id: Mapped[uuid.UUID] = mapped_column(
@@ -205,6 +255,55 @@ class Module(Base):
         nullable=False,
         index=True,
     )
+    item_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    module_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("modules.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    lesson_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("lessons.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+    learning_path: Mapped[LearningPath] = relationship(back_populates="items")
+    module: Mapped[Module | None] = relationship()
+    lesson: Mapped[Lesson | None] = relationship()
+
+
+class Module(Base):
+    __tablename__ = "modules"
+    __table_args__ = (
+        Index("ix_modules_path_pos", "learning_path_id", "position"),
+        Index("ix_modules_subject_unit_pos", "subject_id", "unit_id", "position"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    subject_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("subjects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    unit_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("units.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    learning_path_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("learning_paths.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     title: Mapped[str] = mapped_column(String(180), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -219,7 +318,9 @@ class Module(Base):
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
     )
 
-    learning_path: Mapped[LearningPath] = relationship(back_populates="modules")
+    subject: Mapped[Subject] = relationship(back_populates="modules")
+    unit: Mapped[Unit | None] = relationship(back_populates="modules")
+    learning_path: Mapped[LearningPath | None] = relationship(back_populates="modules")
     lessons: Mapped[list[Lesson]] = relationship(
         back_populates="module",
         cascade="all, delete-orphan",

@@ -190,9 +190,7 @@ def submit_activity_attempt(
     xp_awarded = 0
     if grade.is_correct:
         base_xp = (
-            av.xp_reward
-            if av.xp_reward is not None
-            else DIFFICULTY_BASE_XP.get(av.difficulty, 15)
+            av.xp_reward if av.xp_reward is not None else DIFFICULTY_BASE_XP.get(av.difficulty, 15)
         )
         xp_awarded = award_xp_idempotent(
             user_id=ctx.user_id,

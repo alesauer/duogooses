@@ -16,11 +16,9 @@ from app.modules.auth.models import ClassRoom, Enrollment, OrganizationMembershi
 from app.modules.content.models import (
     Activity,
     Competency,
-    LearningPath,
     Lesson,
     Module,
     Subject,
-    Unit,
 )
 from app.modules.content.service import subject_visibility_filter
 from app.modules.gamification.models import XPTransaction
@@ -72,16 +70,14 @@ def analytics_overview():
             ).all()
         )
 
-    # Lesson IDs in visible subjects
+    # Lesson IDs in visible subjects (works for both unit-scoped and direct modules)
     lesson_ids: list = []
     if subject_ids:
         lesson_ids = list(
             db.session.scalars(
                 select(Lesson.id)
                 .join(Module, Module.id == Lesson.module_id)
-                .join(LearningPath, LearningPath.id == Module.learning_path_id)
-                .join(Unit, Unit.id == LearningPath.unit_id)
-                .where(Unit.subject_id.in_(subject_ids))
+                .where(Module.subject_id.in_(subject_ids))
             ).all()
         )
 

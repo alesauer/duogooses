@@ -27,9 +27,7 @@ def upgrade() -> None:
         "lessons",
         sa.Column("availability", sa.String(20), nullable=False, server_default="available"),
     )
-    op.add_column(
-        "lessons", sa.Column("available_from", sa.DateTime(timezone=True), nullable=True)
-    )
+    op.add_column("lessons", sa.Column("available_from", sa.DateTime(timezone=True), nullable=True))
     op.add_column(
         "lessons",
         sa.Column(

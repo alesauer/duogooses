@@ -26,6 +26,7 @@ from app.modules.content.models import (
     Competency,
     DegreeProgram,
     LearningPath,
+    LearningPathItem,
     Lesson,
     LessonVersion,
     Module,
@@ -75,6 +76,7 @@ class SubjectCreate(BaseModel):
     description: str = Field(default="", max_length=2000)
     icon: str = Field(default="book-open", max_length=60)
     accent_color: str = Field(default="#58CC02", max_length=20)
+    image_url: str = Field(default="", max_length=500)
     license_type: str = Field(default="institutional", max_length=40)
     is_reusable: bool = False
 
@@ -86,6 +88,7 @@ class SubjectUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
     icon: str | None = Field(default=None, max_length=60)
     accent_color: str | None = Field(default=None, max_length=20)
+    image_url: str | None = Field(default=None, max_length=500)
     license_type: str | None = Field(default=None, max_length=40)
     is_reusable: bool | None = None
 
@@ -203,6 +206,7 @@ def get_student_subject(subject_id: str):
 
 
 @content_blp.route("/learning-paths", methods=["GET"])
+@content_blp.route("/trails", methods=["GET"])
 @require_auth
 def list_student_learning_paths():
     ctx = get_current_access()
@@ -211,8 +215,9 @@ def list_student_learning_paths():
 
     query = (
         select(LearningPath)
+        .options(selectinload(LearningPath.items))
         .join(Subject, Subject.id == LearningPath.subject_id)
-        .where(Subject.status == "published", vis)
+        .where(Subject.status == "published", LearningPath.status == "published", vis)
     )
     if subject_id_raw:
         query = query.where(LearningPath.subject_id == parse_uuid(subject_id_raw, "subject_id"))
@@ -223,11 +228,17 @@ def list_student_learning_paths():
             "items": [
                 {
                     "id": str(p.id),
-                    "unit_id": str(p.unit_id),
-                    "subject_id": str(p.subject_id),
+                    "unit_id": str(p.unit_id) if p.unit_id else None,
+                    "subject_id": str(p.subject_id) if p.subject_id else None,
                     "title": p.title,
                     "description": p.description,
+                    "image_url": p.image_url,
+                    "objective": p.objective,
+                    "target_audience": p.target_audience,
+                    "difficulty": p.difficulty,
+                    "status": p.status,
                     "position": p.position,
+                    "item_count": len(p.items),
                 }
                 for p in paths
             ]
@@ -236,55 +247,115 @@ def list_student_learning_paths():
 
 
 @content_blp.route("/learning-paths/<path_id>", methods=["GET"])
+@content_blp.route("/trails/<path_id>", methods=["GET"])
 @require_auth
 def get_student_learning_path(path_id: str):
     ctx = get_current_access()
     pid = parse_uuid(path_id, "path_id")
     path = db.session.scalar(
         select(LearningPath)
-        .options(selectinload(LearningPath.modules).selectinload(Module.lessons))
+        .options(
+            selectinload(LearningPath.items)
+            .selectinload(LearningPathItem.module)
+            .selectinload(Module.lessons)
+            .selectinload(Lesson.activities),
+            selectinload(LearningPath.items)
+            .selectinload(LearningPathItem.lesson)
+            .selectinload(Lesson.activities),
+            selectinload(LearningPath.modules)
+            .selectinload(Module.lessons)
+            .selectinload(Lesson.activities),
+        )
         .where(LearningPath.id == pid)
     )
-    if path is None:
+    if path is None or path.status != "published":
         raise AppError("NOT_FOUND", "Trilha não encontrada.", 404)
-    subj, org_id = resolve_subject_org_id(path.subject_id)
-    if not ctx.can_view_org(org_id):
+    if path.subject_id:
+        subj, org_id = resolve_subject_org_id(path.subject_id)
+        if not ctx.can_view_org(org_id):
+            raise AppError("FORBIDDEN", "Acesso negado a esta trilha.", 403)
+        if subj.status != "published":
+            raise AppError("NOT_FOUND", "Disciplina não publicada.", 404)
+    elif not ctx.can_view_org(path.organization_id):
         raise AppError("FORBIDDEN", "Acesso negado a esta trilha.", 403)
-    if subj.status != "published":
-        raise AppError("NOT_FOUND", "Disciplina não publicada.", 404)
+
+    from app.modules.content.service import completed_lesson_ids, lesson_lock_state
+
+    completed_ids = completed_lesson_ids(ctx.user_id)
+
+    def _student_lesson_dict(ls: Lesson) -> dict[str, Any]:
+        return {
+            "id": str(ls.id),
+            "module_id": str(ls.module_id),
+            "title": ls.title,
+            "summary": ls.summary,
+            "objective": ls.objective,
+            "estimated_minutes": ls.estimated_minutes,
+            "position": ls.position,
+            "version_number": ls.version_number,
+            "published_version_id": (
+                str(ls.published_version_id) if ls.published_version_id else None
+            ),
+            "activity_count": len(ls.activities),
+            "difficulty": ls.difficulty,
+            **lesson_lock_state(ls, ctx, completed_ids),
+        }
+
+    items_out = []
+    modules_compat = []
+    for item in sorted(path.items, key=lambda x: x.position):
+        if item.item_type == "module" and item.module is not None:
+            pub_lessons = [
+                _student_lesson_dict(ls)
+                for ls in sorted(item.module.lessons, key=lambda x: x.position)
+                if ls.status == "published"
+            ]
+            if not pub_lessons:
+                continue
+            mod_payload = {
+                "id": str(item.module.id),
+                "title": item.module.title,
+                "description": item.module.description,
+                "position": item.position,
+                "lessons": pub_lessons,
+            }
+            modules_compat.append(mod_payload)
+            items_out.append(
+                {
+                    "id": str(item.id),
+                    "item_type": "module",
+                    "position": item.position,
+                    "module": mod_payload,
+                }
+            )
+        elif (
+            item.item_type == "lesson"
+            and item.lesson is not None
+            and item.lesson.status == "published"
+        ):
+            items_out.append(
+                {
+                    "id": str(item.id),
+                    "item_type": "lesson",
+                    "position": item.position,
+                    "lesson": _student_lesson_dict(item.lesson),
+                }
+            )
 
     return jsonify(
         {
             "id": str(path.id),
-            "unit_id": str(path.unit_id),
-            "subject_id": str(path.subject_id),
+            "unit_id": str(path.unit_id) if path.unit_id else None,
+            "subject_id": str(path.subject_id) if path.subject_id else None,
             "title": path.title,
             "description": path.description,
-            "modules": [
-                {
-                    "id": str(m.id),
-                    "title": m.title,
-                    "description": m.description,
-                    "position": m.position,
-                    "lessons": [
-                        {
-                            "id": str(ls.id),
-                            "title": ls.title,
-                            "summary": ls.summary,
-                            "objective": ls.objective,
-                            "estimated_minutes": ls.estimated_minutes,
-                            "position": ls.position,
-                            "version_number": ls.version_number,
-                            "published_version_id": (
-                                str(ls.published_version_id) if ls.published_version_id else None
-                            ),
-                        }
-                        for ls in sorted(m.lessons, key=lambda x: x.position)
-                        if ls.status == "published"
-                    ],
-                }
-                for m in sorted(path.modules, key=lambda x: x.position)
-            ],
+            "image_url": path.image_url,
+            "objective": path.objective,
+            "target_audience": path.target_audience,
+            "difficulty": path.difficulty,
+            "status": path.status,
+            "items": items_out,
+            "modules": modules_compat,
         }
     ), 200
 
@@ -462,6 +533,7 @@ def builder_subjects():
         description=payload.description.strip(),
         icon=payload.icon,
         accent_color=payload.accent_color,
+        image_url=payload.image_url.strip(),
         license_type=payload.license_type,
         is_reusable=payload.is_reusable,
         status="draft",
@@ -519,6 +591,8 @@ def builder_subject_detail(subject_id: str):
         subject.icon = payload.icon
     if payload.accent_color is not None:
         subject.accent_color = payload.accent_color
+    if payload.image_url is not None:
+        subject.image_url = payload.image_url.strip()
     if payload.license_type is not None:
         subject.license_type = payload.license_type
     if payload.is_reusable is not None:
@@ -697,13 +771,112 @@ def builder_manage_learning_path(path_id: str):
     return jsonify({"id": str(lp.id), "title": lp.title, "description": lp.description}), 200
 
 
+@content_blp.route("/builder/subjects/<subject_id>/modules", methods=["POST"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_create_subject_module(subject_id: str):
+    """Create a module directly under a subject (unit optional)."""
+    ctx = get_current_access()
+    sid = parse_uuid(subject_id, "subject_id")
+    _, org_id = resolve_subject_org_id(sid)
+    ensure_author_for_org(ctx, org_id)
+
+    raw = request.get_json(silent=True) or {}
+    payload = ContainerCreate.model_validate(raw)
+    unit_id_raw = raw.get("unit_id")
+    uid: uuid.UUID | None = None
+    if unit_id_raw:
+        uid = parse_uuid(str(unit_id_raw), "unit_id")
+        unit = db.session.get(Unit, uid)
+        if unit is None or unit.subject_id != sid:
+            raise AppError("NOT_FOUND", "Unidade não encontrada nesta disciplina.", 404)
+
+    pos_filter = Module.unit_id == uid if uid is not None else Module.unit_id.is_(None)
+    next_pos = (
+        db.session.scalar(
+            select(func.coalesce(func.max(Module.position), -1)).where(
+                Module.subject_id == sid, pos_filter
+            )
+        )
+        + 1
+    )
+    mod = Module(
+        subject_id=sid,
+        unit_id=uid,
+        learning_path_id=None,
+        title=payload.title.strip(),
+        description=payload.description.strip(),
+        position=next_pos,
+        status="published",
+        created_by_id=ctx.user_id,
+    )
+    db.session.add(mod)
+    db.session.commit()
+    return jsonify(
+        {
+            "id": str(mod.id),
+            "subject_id": str(mod.subject_id),
+            "unit_id": str(mod.unit_id) if mod.unit_id else None,
+            "learning_path_id": None,
+            "title": mod.title,
+            "description": mod.description,
+            "position": mod.position,
+            "status": mod.status,
+        }
+    ), 201
+
+
+@content_blp.route("/builder/units/<unit_id>/modules", methods=["POST"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def builder_create_unit_module(unit_id: str):
+    """Create a module directly inside an optional unit."""
+    ctx = get_current_access()
+    uid = parse_uuid(unit_id, "unit_id")
+    unit = db.session.get(Unit, uid)
+    if unit is None:
+        raise AppError("NOT_FOUND", "Unidade não encontrada.", 404)
+    _, org_id = resolve_subject_org_id(unit.subject_id)
+    ensure_author_for_org(ctx, org_id)
+
+    payload = ContainerCreate.model_validate(request.get_json(silent=True) or {})
+    next_pos = (
+        db.session.scalar(
+            select(func.coalesce(func.max(Module.position), -1)).where(Module.unit_id == uid)
+        )
+        + 1
+    )
+    mod = Module(
+        subject_id=unit.subject_id,
+        unit_id=uid,
+        learning_path_id=None,
+        title=payload.title.strip(),
+        description=payload.description.strip(),
+        position=next_pos,
+        status="published",
+        created_by_id=ctx.user_id,
+    )
+    db.session.add(mod)
+    db.session.commit()
+    return jsonify(
+        {
+            "id": str(mod.id),
+            "subject_id": str(mod.subject_id),
+            "unit_id": str(mod.unit_id),
+            "learning_path_id": None,
+            "title": mod.title,
+            "description": mod.description,
+            "position": mod.position,
+            "status": mod.status,
+        }
+    ), 201
+
+
 @content_blp.route("/builder/learning-paths/<path_id>/modules", methods=["POST"])
 @require_roles("platform_admin", "org_admin", "teacher")
 def builder_create_module(path_id: str):
     ctx = get_current_access()
     pid = parse_uuid(path_id, "path_id")
     lp = db.session.get(LearningPath, pid)
-    if lp is None:
+    if lp is None or lp.subject_id is None:
         raise AppError("NOT_FOUND", "Trilha não encontrada.", 404)
     _, org_id = resolve_subject_org_id(lp.subject_id)
     ensure_author_for_org(ctx, org_id)
@@ -718,6 +891,8 @@ def builder_create_module(path_id: str):
         + 1
     )
     mod = Module(
+        subject_id=lp.subject_id,
+        unit_id=lp.unit_id,
         learning_path_id=pid,
         title=payload.title.strip(),
         description=payload.description.strip(),
@@ -726,10 +901,29 @@ def builder_create_module(path_id: str):
         created_by_id=ctx.user_id,
     )
     db.session.add(mod)
+    db.session.flush()
+    next_item_pos = (
+        db.session.scalar(
+            select(func.coalesce(func.max(LearningPathItem.position), -1)).where(
+                LearningPathItem.learning_path_id == pid
+            )
+        )
+        + 1
+    )
+    db.session.add(
+        LearningPathItem(
+            learning_path_id=pid,
+            item_type="module",
+            module_id=mod.id,
+            position=next_item_pos,
+        )
+    )
     db.session.commit()
     return jsonify(
         {
             "id": str(mod.id),
+            "subject_id": str(mod.subject_id),
+            "unit_id": str(mod.unit_id) if mod.unit_id else None,
             "learning_path_id": str(mod.learning_path_id),
             "title": mod.title,
             "description": mod.description,
@@ -747,8 +941,7 @@ def builder_manage_module(module_id: str):
     mod = db.session.get(Module, mid)
     if mod is None:
         raise AppError("NOT_FOUND", "Módulo não encontrado.", 404)
-    lp = db.session.get(LearningPath, mod.learning_path_id)
-    _, org_id = resolve_subject_org_id(lp.subject_id) if lp else (None, None)
+    _, org_id = resolve_subject_org_id(mod.subject_id)
     ensure_author_for_org(ctx, org_id)
 
     if request.method == "DELETE":
@@ -773,8 +966,7 @@ def builder_create_lesson(module_id: str):
     mod = db.session.get(Module, mid)
     if mod is None:
         raise AppError("NOT_FOUND", "Módulo não encontrado.", 404)
-    lp = db.session.get(LearningPath, mod.learning_path_id)
-    _, org_id = resolve_subject_org_id(lp.subject_id) if lp else (None, None)
+    _, org_id = resolve_subject_org_id(mod.subject_id)
     ensure_author_for_org(ctx, org_id)
 
     payload = LessonCreate.model_validate(request.get_json(silent=True) or {})

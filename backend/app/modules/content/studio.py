@@ -12,6 +12,7 @@ from flask import jsonify, request
 from flask_smorest import Blueprint
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
+from sqlalchemy.orm import selectinload
 
 from app.core.errors import AppError
 from app.core.security import (
@@ -32,6 +33,7 @@ from app.modules.content.models import (
     Competency,
     DegreeProgram,
     LearningPath,
+    LearningPathItem,
     Lesson,
     LessonCompetency,
     LessonPrerequisite,
@@ -78,10 +80,9 @@ def touch_lesson_content(lesson: Lesson) -> None:
 
 def lesson_subject_id(lesson: Lesson) -> uuid.UUID:
     mod = db.session.get(Module, lesson.module_id)
-    lp = db.session.get(LearningPath, mod.learning_path_id) if mod else None
-    if lp is None:
-        raise AppError("NOT_FOUND", "Trilha da lição não encontrada.", 404)
-    return lp.subject_id
+    if mod is None:
+        raise AppError("NOT_FOUND", "Módulo da lição não encontrado.", 404)
+    return mod.subject_id
 
 
 def _lessons_of_subject(subject_id: uuid.UUID, ids: list[uuid.UUID]) -> set[uuid.UUID]:
@@ -90,8 +91,7 @@ def _lessons_of_subject(subject_id: uuid.UUID, ids: list[uuid.UUID]) -> set[uuid
     rows = db.session.scalars(
         select(Lesson.id)
         .join(Module, Module.id == Lesson.module_id)
-        .join(LearningPath, LearningPath.id == Module.learning_path_id)
-        .where(LearningPath.subject_id == subject_id, Lesson.id.in_(ids))
+        .where(Module.subject_id == subject_id, Lesson.id.in_(ids))
     ).all()
     return set(rows)
 
@@ -189,52 +189,102 @@ def _serialize_degree(dp: DegreeProgram) -> dict[str, Any]:
 @studio_blp.route("/catalog", methods=["GET"])
 @require_roles("platform_admin", "org_admin", "teacher")
 def studio_catalog():
-    """Courses + subjects with aggregate counters (single round-trip for the Studio selectors)."""
+    """Courses + subjects with aggregate counters (single round-trip for the Studio catalog)."""
     ctx = get_current_access()
     degrees = db.session.scalars(
         select(DegreeProgram).where(tenant_degree_filter(ctx)).order_by(DegreeProgram.title.asc())
     ).all()
     subjects = db.session.scalars(
-        select(Subject).where(subject_visibility_filter(ctx)).order_by(Subject.title.asc())
+        select(Subject).where(subject_visibility_filter(ctx)).order_by(Subject.updated_at.desc())
     ).all()
 
     subject_ids = [s.id for s in subjects]
+    unit_rows: dict[uuid.UUID, int] = {}
+    module_rows: dict[uuid.UUID, int] = {}
     lesson_rows: dict[uuid.UUID, tuple[int, int]] = {}
     activity_rows: dict[uuid.UUID, int] = {}
+    trail_rows: dict[uuid.UUID, int] = {}
+    student_rows: dict[uuid.UUID, int] = {}
+    degree_subject_counts: dict[uuid.UUID, int] = {}
+    for s in subjects:
+        if s.degree_program_id:
+            degree_subject_counts[s.degree_program_id] = (
+                degree_subject_counts.get(s.degree_program_id, 0) + 1
+            )
+
     if subject_ids:
+        for sid, total in db.session.execute(
+            select(Unit.subject_id, func.count(Unit.id))
+            .where(Unit.subject_id.in_(subject_ids))
+            .group_by(Unit.subject_id)
+        ).all():
+            unit_rows[sid] = int(total)
+
+        for sid, total in db.session.execute(
+            select(Module.subject_id, func.count(Module.id))
+            .where(Module.subject_id.in_(subject_ids))
+            .group_by(Module.subject_id)
+        ).all():
+            module_rows[sid] = int(total)
+
         for sid, total, published in db.session.execute(
             select(
-                LearningPath.subject_id,
+                Module.subject_id,
                 func.count(Lesson.id),
                 func.count(Lesson.id).filter(Lesson.status == "published"),
             )
-            .join(Module, Module.learning_path_id == LearningPath.id)
             .join(Lesson, Lesson.module_id == Module.id)
-            .where(LearningPath.subject_id.in_(subject_ids))
-            .group_by(LearningPath.subject_id)
+            .where(Module.subject_id.in_(subject_ids))
+            .group_by(Module.subject_id)
         ).all():
             lesson_rows[sid] = (int(total), int(published))
+
         for sid, total in db.session.execute(
-            select(LearningPath.subject_id, func.count(Activity.id))
-            .join(Module, Module.learning_path_id == LearningPath.id)
+            select(Module.subject_id, func.count(Activity.id))
             .join(Lesson, Lesson.module_id == Module.id)
             .join(Activity, Activity.lesson_id == Lesson.id)
+            .where(Module.subject_id.in_(subject_ids))
+            .group_by(Module.subject_id)
+        ).all():
+            activity_rows[sid] = int(total)
+
+        for sid, total in db.session.execute(
+            select(LearningPath.subject_id, func.count(LearningPath.id))
             .where(LearningPath.subject_id.in_(subject_ids))
             .group_by(LearningPath.subject_id)
         ).all():
-            activity_rows[sid] = int(total)
+            if sid is not None:
+                trail_rows[sid] = int(total)
+
+        from app.modules.learning.models import ProgressRecord
+
+        for sid, total in db.session.execute(
+            select(Module.subject_id, func.count(func.distinct(ProgressRecord.user_id)))
+            .join(Lesson, Lesson.module_id == Module.id)
+            .join(ProgressRecord, ProgressRecord.lesson_id == Lesson.id)
+            .where(Module.subject_id.in_(subject_ids))
+            .group_by(Module.subject_id)
+        ).all():
+            student_rows[sid] = int(total)
 
     from app.modules.content.service import serialize_subject_summary
 
     return jsonify(
         {
-            "degree_programs": [_serialize_degree(d) for d in degrees],
+            "degree_programs": [
+                {**_serialize_degree(d), "subject_count": degree_subject_counts.get(d.id, 0)}
+                for d in degrees
+            ],
             "subjects": [
                 {
                     **serialize_subject_summary(s),
+                    "unit_count": unit_rows.get(s.id, 0),
+                    "module_count": module_rows.get(s.id, 0),
                     "lesson_count": lesson_rows.get(s.id, (0, 0))[0],
                     "published_lesson_count": lesson_rows.get(s.id, (0, 0))[1],
                     "activity_count": activity_rows.get(s.id, 0),
+                    "trail_count": trail_rows.get(s.id, 0),
+                    "student_count": student_rows.get(s.id, 0),
                 }
                 for s in subjects
             ],
@@ -249,7 +299,7 @@ class DegreeUpdate(BaseModel):
     status: Literal["draft", "published", "archived"] | None = None
 
 
-@studio_blp.route("/degree-programs/<degree_id>", methods=["PATCH"])
+@studio_blp.route("/degree-programs/<degree_id>", methods=["PATCH", "DELETE"])
 @require_roles("platform_admin", "org_admin", "teacher")
 def update_degree_program(degree_id: str):
     ctx = get_current_access()
@@ -257,6 +307,27 @@ def update_degree_program(degree_id: str):
     if dp is None:
         raise AppError("NOT_FOUND", "Curso não encontrado.", 404)
     ensure_author_for_org(ctx, dp.organization_id)
+
+    if request.method == "DELETE":
+        if not ctx.can_publish_in_org(dp.organization_id):
+            raise AppError("FORBIDDEN", "Apenas administradores podem excluir cursos.", 403)
+        # Safely detach subjects rather than deleting them
+        linked_subjects = db.session.scalars(
+            select(Subject).where(Subject.degree_program_id == dp.id)
+        ).all()
+        for subj in linked_subjects:
+            subj.degree_program_id = None
+        record_audit_log(
+            "builder.degree_program_deleted",
+            "degree_program",
+            dp.id,
+            organization_id=dp.organization_id,
+            metadata={"detached_subjects": len(linked_subjects)},
+        )
+        db.session.delete(dp)
+        db.session.commit()
+        return jsonify({"message": "Curso removido."}), 200
+
     payload = DegreeUpdate.model_validate(request.get_json(silent=True) or {})
     if payload.title is not None:
         dp.title = payload.title.strip()
@@ -403,12 +474,13 @@ def subject_teachers(subject_id: str):
 class MovePayload(BaseModel):
     entity_type: Literal["learning_path", "module", "lesson"]
     id: str
-    new_parent_id: str
+    new_parent_id: str | None = None
+    target_type: Literal["subject", "unit", "learning_path", "module"] | None = None
 
 
-def _resequence(model, parent_col, parent_id: uuid.UUID) -> None:
+def _resequence(model, *filters) -> None:
     siblings = db.session.scalars(
-        select(model).where(parent_col == parent_id).order_by(model.position.asc())
+        select(model).where(*filters).order_by(model.position.asc())
     ).all()
     for idx, item in enumerate(siblings):
         item.position = idx
@@ -420,9 +492,13 @@ def move_entity():
     ctx = get_current_access()
     payload = MovePayload.model_validate(request.get_json(silent=True) or {})
     entity_id = parse_uuid(payload.id, "id")
-    new_parent_id = parse_uuid(payload.new_parent_id, "new_parent_id")
+    new_parent_id = (
+        parse_uuid(payload.new_parent_id, "new_parent_id") if payload.new_parent_id else None
+    )
 
     if payload.entity_type == "learning_path":
+        if new_parent_id is None:
+            raise AppError("VALIDATION_ERROR", "new_parent_id é obrigatório.", 422)
         item = db.session.get(LearningPath, entity_id)
         parent = db.session.get(Unit, new_parent_id)
         if item is None or parent is None:
@@ -430,64 +506,155 @@ def move_entity():
         if parent.subject_id != item.subject_id:
             raise AppError("INVALID_MOVE", "Só é possível mover dentro da mesma disciplina.", 422)
         subject_id = item.subject_id
-        old_parent = item.unit_id
-        model, col = LearningPath, LearningPath.unit_id
+        _, org_id = resolve_subject_org_id(subject_id)
+        ensure_author_for_org(ctx, org_id)
+        if item.unit_id == parent.id:
+            raise AppError("INVALID_MOVE", "O elemento já está neste destino.", 422)
+        old_unit_id = item.unit_id
         item.unit_id = parent.id
+        db.session.flush()
+        new_pos = (
+            db.session.scalar(
+                select(func.coalesce(func.max(LearningPath.position), -1)).where(
+                    LearningPath.unit_id == parent.id, LearningPath.id != item.id
+                )
+            )
+            + 1
+        )
+        item.position = new_pos
+        db.session.flush()
+        if old_unit_id is not None:
+            _resequence(LearningPath, LearningPath.unit_id == old_unit_id)
+        dest_id_str = str(parent.id)
     elif payload.entity_type == "module":
         item = db.session.get(Module, entity_id)
-        parent = db.session.get(LearningPath, new_parent_id)
-        if item is None or parent is None:
-            raise AppError("NOT_FOUND", "Módulo ou trilha de destino não encontrada.", 404)
-        old_path = db.session.get(LearningPath, item.learning_path_id)
-        if old_path is None or old_path.subject_id != parent.subject_id:
-            raise AppError("INVALID_MOVE", "Só é possível mover dentro da mesma disciplina.", 422)
-        subject_id = parent.subject_id
-        old_parent = item.learning_path_id
-        model, col = Module, Module.learning_path_id
-        item.learning_path_id = parent.id
+        if item is None:
+            raise AppError("NOT_FOUND", "Módulo não encontrado.", 404)
+        subject_id = item.subject_id
+        _, org_id = resolve_subject_org_id(subject_id)
+        ensure_author_for_org(ctx, org_id)
+
+        old_unit_id = item.unit_id
+        old_lp_id = item.learning_path_id
+
+        # Resolve target: subject root (unit_id=None), unit, or legacy learning_path
+        target_unit = db.session.get(Unit, new_parent_id) if new_parent_id else None
+        target_lp = (
+            db.session.get(LearningPath, new_parent_id)
+            if (new_parent_id and target_unit is None)
+            else None
+        )
+        moving_to_root = payload.target_type == "subject" or (
+            new_parent_id is None or new_parent_id == subject_id
+        )
+
+        if moving_to_root:
+            if old_unit_id is None:
+                raise AppError("INVALID_MOVE", "O módulo já está na raiz da disciplina.", 422)
+            item.unit_id = None
+            db.session.flush()
+            new_pos = (
+                db.session.scalar(
+                    select(func.coalesce(func.max(Module.position), -1)).where(
+                        Module.subject_id == subject_id,
+                        Module.unit_id.is_(None),
+                        Module.id != item.id,
+                    )
+                )
+                + 1
+            )
+            item.position = new_pos
+            db.session.flush()
+            _resequence(Module, Module.unit_id == old_unit_id)
+            dest_id_str = str(subject_id)
+        elif target_unit is not None:
+            if target_unit.subject_id != subject_id:
+                raise AppError(
+                    "INVALID_MOVE", "Só é possível mover dentro da mesma disciplina.", 422
+                )
+            if old_unit_id == target_unit.id:
+                raise AppError("INVALID_MOVE", "O módulo já está nesta unidade.", 422)
+            item.unit_id = target_unit.id
+            db.session.flush()
+            new_pos = (
+                db.session.scalar(
+                    select(func.coalesce(func.max(Module.position), -1)).where(
+                        Module.unit_id == target_unit.id, Module.id != item.id
+                    )
+                )
+                + 1
+            )
+            item.position = new_pos
+            db.session.flush()
+            if old_unit_id is not None:
+                _resequence(Module, Module.unit_id == old_unit_id)
+            else:
+                _resequence(Module, Module.subject_id == subject_id, Module.unit_id.is_(None))
+            dest_id_str = str(target_unit.id)
+        elif target_lp is not None:
+            if target_lp.subject_id != subject_id:
+                raise AppError(
+                    "INVALID_MOVE", "Só é possível mover dentro da mesma disciplina.", 422
+                )
+            if old_lp_id == target_lp.id:
+                raise AppError("INVALID_MOVE", "O módulo já está nesta trilha.", 422)
+            item.learning_path_id = target_lp.id
+            item.unit_id = target_lp.unit_id
+            db.session.flush()
+            new_pos = (
+                db.session.scalar(
+                    select(func.coalesce(func.max(Module.position), -1)).where(
+                        Module.learning_path_id == target_lp.id, Module.id != item.id
+                    )
+                )
+                + 1
+            )
+            item.position = new_pos
+            db.session.flush()
+            if old_lp_id is not None:
+                _resequence(Module, Module.learning_path_id == old_lp_id)
+            dest_id_str = str(target_lp.id)
+        else:
+            raise AppError("NOT_FOUND", "Destino do módulo não encontrado.", 404)
     else:
+        if new_parent_id is None:
+            raise AppError("VALIDATION_ERROR", "new_parent_id é obrigatório.", 422)
         item = db.session.get(Lesson, entity_id)
         parent = db.session.get(Module, new_parent_id)
         if item is None or parent is None:
             raise AppError("NOT_FOUND", "Lição ou módulo de destino não encontrado.", 404)
-        dest_path = db.session.get(LearningPath, parent.learning_path_id)
-        if dest_path is None or dest_path.subject_id != lesson_subject_id(item):
+        subject_id = parent.subject_id
+        if subject_id != lesson_subject_id(item):
             raise AppError("INVALID_MOVE", "Só é possível mover dentro da mesma disciplina.", 422)
-        subject_id = dest_path.subject_id
-        old_parent = item.module_id
-        model, col = Lesson, Lesson.module_id
+        _, org_id = resolve_subject_org_id(subject_id)
+        ensure_author_for_org(ctx, org_id)
+        if item.module_id == parent.id:
+            raise AppError("INVALID_MOVE", "O elemento já está neste destino.", 422)
+        old_module_id = item.module_id
         item.module_id = parent.id
-
-    _, org_id = resolve_subject_org_id(subject_id)
-    ensure_author_for_org(ctx, org_id)
-
-    if old_parent == new_parent_id:
-        db.session.rollback()
-        raise AppError("INVALID_MOVE", "O elemento já está neste destino.", 422)
-
-    db.session.flush()
-    new_pos = (
-        db.session.scalar(
-            select(func.coalesce(func.max(model.position), -1)).where(
-                col == new_parent_id, model.id != item.id
+        db.session.flush()
+        new_pos = (
+            db.session.scalar(
+                select(func.coalesce(func.max(Lesson.position), -1)).where(
+                    Lesson.module_id == parent.id, Lesson.id != item.id
+                )
             )
+            + 1
         )
-        + 1
-    )
-    item.position = new_pos
-    db.session.flush()
-    _resequence(model, col, old_parent)
+        item.position = new_pos
+        db.session.flush()
+        _resequence(Lesson, Lesson.module_id == old_module_id)
+        dest_id_str = str(parent.id)
+
     record_audit_log(
         "builder.moved",
         payload.entity_type,
         item.id,
         organization_id=org_id,
-        metadata={"to": str(new_parent_id)},
+        metadata={"to": dest_id_str},
     )
     db.session.commit()
-    return jsonify(
-        {"id": str(item.id), "new_parent_id": str(new_parent_id), "position": new_pos}
-    ), 200
+    return jsonify({"id": str(item.id), "new_parent_id": dest_id_str, "position": new_pos}), 200
 
 
 # ---------------------------------------------------------------------------
@@ -550,8 +717,19 @@ def _clone_lesson(
     return clone
 
 
-def _clone_module(mod: Module, path_id: uuid.UUID, position: int, ctx, *, title: str) -> Module:
+def _clone_module(
+    mod: Module,
+    *,
+    subject_id: uuid.UUID,
+    unit_id: uuid.UUID | None,
+    path_id: uuid.UUID | None,
+    position: int,
+    ctx,
+    title: str,
+) -> Module:
     clone = Module(
+        subject_id=subject_id,
+        unit_id=unit_id,
         learning_path_id=path_id,
         title=title,
         description=mod.description,
@@ -566,20 +744,34 @@ def _clone_module(mod: Module, path_id: uuid.UUID, position: int, ctx, *, title:
     return clone
 
 
-def _clone_path(path: LearningPath, unit_id: uuid.UUID, position: int, ctx, *, title: str):
+def _clone_path(path: LearningPath, position: int, ctx, *, title: str) -> LearningPath:
+    """Duplicates an independent trail and its item references WITHOUT duplicating content."""
     clone = LearningPath(
-        unit_id=unit_id,
+        organization_id=path.organization_id,
+        unit_id=path.unit_id,
         subject_id=path.subject_id,
         title=title,
         description=path.description,
+        image_url=path.image_url,
+        objective=path.objective,
+        target_audience=path.target_audience,
+        difficulty=path.difficulty,
         position=position,
-        status=path.status,
+        status="draft",
         created_by_id=ctx.user_id,
     )
     db.session.add(clone)
     db.session.flush()
-    for idx, mod in enumerate(sorted(path.modules, key=lambda x: x.position)):
-        _clone_module(mod, clone.id, idx, ctx, title=mod.title)
+    for idx, item in enumerate(sorted(path.items, key=lambda x: x.position)):
+        db.session.add(
+            LearningPathItem(
+                learning_path_id=clone.id,
+                item_type=item.item_type,
+                module_id=item.module_id,
+                lesson_id=item.lesson_id,
+                position=idx,
+            )
+        )
     return clone
 
 
@@ -594,8 +786,16 @@ def _clone_unit(unit: Unit, position: int, ctx, *, title: str) -> Unit:
     )
     db.session.add(clone)
     db.session.flush()
-    for idx, path in enumerate(sorted(unit.learning_paths, key=lambda x: x.position)):
-        _clone_path(path, clone.id, idx, ctx, title=path.title)
+    for idx, mod in enumerate(sorted(unit.modules, key=lambda x: x.position)):
+        _clone_module(
+            mod,
+            subject_id=unit.subject_id,
+            unit_id=clone.id,
+            path_id=None,
+            position=idx,
+            ctx=ctx,
+            title=mod.title,
+        )
     return clone
 
 
@@ -632,35 +832,48 @@ def duplicate_any(entity_type: str, entity_id: uuid.UUID, ctx: UserAccessContext
         path = db.session.get(LearningPath, entity_id)
         if path is None:
             raise AppError("NOT_FOUND", "Trilha não encontrada.", 404)
-        _, org_id = resolve_subject_org_id(path.subject_id)
+        _, org_id = (
+            resolve_subject_org_id(path.subject_id)
+            if path.subject_id
+            else (None, path.organization_id)
+        )
         ensure_author_for_org(ctx, org_id)
         pos = (
             db.session.scalar(
                 select(func.coalesce(func.max(LearningPath.position), -1)).where(
-                    LearningPath.unit_id == path.unit_id
+                    LearningPath.subject_id == path.subject_id
                 )
             )
             + 1
         )
-        clone = _clone_path(path, path.unit_id, pos, ctx, title=_copy_title(path.title, 180))
+        clone = _clone_path(path, pos, ctx, title=_copy_title(path.title, 180))
         new_id = clone.id
     elif entity_type == "module":
         mod = db.session.get(Module, entity_id)
         if mod is None:
             raise AppError("NOT_FOUND", "Módulo não encontrado.", 404)
-        lp = db.session.get(LearningPath, mod.learning_path_id)
-        _, org_id = resolve_subject_org_id(lp.subject_id)
+        _, org_id = resolve_subject_org_id(mod.subject_id)
         ensure_author_for_org(ctx, org_id)
+        if mod.unit_id is not None:
+            pos_filter = Module.unit_id == mod.unit_id
+        else:
+            pos_filter = Module.unit_id.is_(None)
         pos = (
             db.session.scalar(
                 select(func.coalesce(func.max(Module.position), -1)).where(
-                    Module.learning_path_id == mod.learning_path_id
+                    Module.subject_id == mod.subject_id, pos_filter
                 )
             )
             + 1
         )
         clone = _clone_module(
-            mod, mod.learning_path_id, pos, ctx, title=_copy_title(mod.title, 180)
+            mod,
+            subject_id=mod.subject_id,
+            unit_id=mod.unit_id,
+            path_id=None,
+            position=pos,
+            ctx=ctx,
+            title=_copy_title(mod.title, 180),
         )
         new_id = clone.id
     elif entity_type == "lesson":
@@ -716,6 +929,413 @@ def duplicate_any(entity_type: str, entity_id: uuid.UUID, ctx: UserAccessContext
     )
     db.session.commit()
     return {"id": str(new_id), "entity_type": entity_type}
+
+
+# ---------------------------------------------------------------------------
+# Independent Learning Trails (non-duplicating curated paths)
+# ---------------------------------------------------------------------------
+
+
+class TrailCreate(BaseModel):
+    subject_id: str
+    title: str = Field(min_length=2, max_length=180)
+    description: str = Field(default="", max_length=2000)
+    image_url: str = Field(default="", max_length=500)
+    objective: str = Field(default="", max_length=2000)
+    target_audience: str = Field(default="", max_length=180)
+    difficulty: Literal["easy", "medium", "hard"] = "medium"
+    status: Literal["draft", "published", "archived"] = "draft"
+
+
+class TrailUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=2, max_length=180)
+    description: str | None = Field(default=None, max_length=2000)
+    image_url: str | None = Field(default=None, max_length=500)
+    objective: str | None = Field(default=None, max_length=2000)
+    target_audience: str | None = Field(default=None, max_length=180)
+    difficulty: Literal["easy", "medium", "hard"] | None = None
+    status: Literal["draft", "published", "archived"] | None = None
+    position: int | None = Field(default=None, ge=0)
+
+
+class TrailItemAdd(BaseModel):
+    item_type: Literal["module", "lesson"]
+    target_id: str
+
+
+class TrailItemsReorder(BaseModel):
+    ordered_ids: list[str] = Field(min_length=1)
+
+
+def _serialize_trail_item(item: LearningPathItem) -> dict[str, Any]:
+    if item.item_type == "module" and item.module is not None:
+        unit_title = item.module.unit.title if item.module.unit else None
+        return {
+            "id": str(item.id),
+            "item_type": "module",
+            "target_id": str(item.module.id),
+            "title": item.module.title,
+            "description": item.module.description,
+            "status": item.module.status,
+            "position": item.position,
+            "unit_title": unit_title,
+            "lesson_count": len(item.module.lessons),
+            "published_lesson_count": sum(
+                1 for ls in item.module.lessons if ls.status == "published"
+            ),
+        }
+    if item.item_type == "lesson" and item.lesson is not None:
+        mod_title = item.lesson.module.title if item.lesson.module else None
+        unit_title = (
+            item.lesson.module.unit.title
+            if (item.lesson.module and item.lesson.module.unit)
+            else None
+        )
+        return {
+            "id": str(item.id),
+            "item_type": "lesson",
+            "target_id": str(item.lesson.id),
+            "title": item.lesson.title,
+            "description": item.lesson.summary,
+            "status": item.lesson.status,
+            "position": item.position,
+            "module_title": mod_title,
+            "unit_title": unit_title,
+            "estimated_minutes": item.lesson.estimated_minutes,
+            "activity_count": len(item.lesson.activities),
+        }
+    return {
+        "id": str(item.id),
+        "item_type": item.item_type,
+        "target_id": str(item.module_id or item.lesson_id or ""),
+        "title": "Conteúdo removido",
+        "description": "",
+        "status": "archived",
+        "position": item.position,
+    }
+
+
+def _serialize_trail(lp: LearningPath, *, include_items: bool = False) -> dict[str, Any]:
+    total_lessons = 0
+    for item in lp.items:
+        if item.item_type == "module" and item.module is not None:
+            total_lessons += len(item.module.lessons)
+        elif item.item_type == "lesson" and item.lesson is not None:
+            total_lessons += 1
+
+    data: dict[str, Any] = {
+        "id": str(lp.id),
+        "subject_id": str(lp.subject_id) if lp.subject_id else None,
+        "title": lp.title,
+        "description": lp.description,
+        "image_url": lp.image_url,
+        "objective": lp.objective,
+        "target_audience": lp.target_audience,
+        "difficulty": lp.difficulty,
+        "status": lp.status,
+        "position": lp.position,
+        "item_count": len(lp.items),
+        "lesson_count": total_lessons,
+        "created_at": isoformat_utc(lp.created_at),
+        "updated_at": isoformat_utc(lp.updated_at),
+    }
+    if include_items:
+        data["items"] = [
+            _serialize_trail_item(i) for i in sorted(lp.items, key=lambda x: x.position)
+        ]
+    return data
+
+
+def _load_trail_with_items(trail_id: uuid.UUID) -> LearningPath | None:
+    return db.session.scalar(
+        select(LearningPath)
+        .options(
+            selectinload(LearningPath.items)
+            .selectinload(LearningPathItem.module)
+            .selectinload(Module.lessons),
+            selectinload(LearningPath.items)
+            .selectinload(LearningPathItem.module)
+            .selectinload(Module.unit),
+            selectinload(LearningPath.items)
+            .selectinload(LearningPathItem.lesson)
+            .selectinload(Lesson.activities),
+            selectinload(LearningPath.items)
+            .selectinload(LearningPathItem.lesson)
+            .selectinload(Lesson.module)
+            .selectinload(Module.unit),
+        )
+        .where(LearningPath.id == trail_id)
+    )
+
+
+@studio_blp.route("/trails", methods=["GET", "POST"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def studio_trails():
+    ctx = get_current_access()
+    if request.method == "GET":
+        subject_raw = request.args.get("subject_id")
+        query = (
+            select(LearningPath)
+            .options(
+                selectinload(LearningPath.items)
+                .selectinload(LearningPathItem.module)
+                .selectinload(Module.lessons),
+                selectinload(LearningPath.items).selectinload(LearningPathItem.lesson),
+            )
+            .join(Subject, Subject.id == LearningPath.subject_id)
+            .where(subject_visibility_filter(ctx))
+        )
+        if subject_raw:
+            sid = parse_uuid(subject_raw, "subject_id")
+            _, org_id = resolve_subject_org_id(sid)
+            ensure_author_for_org(ctx, org_id)
+            query = query.where(LearningPath.subject_id == sid)
+        trails = db.session.scalars(
+            query.order_by(LearningPath.position.asc(), LearningPath.created_at.asc())
+        ).all()
+        return jsonify({"items": [_serialize_trail(t) for t in trails]}), 200
+
+    payload = TrailCreate.model_validate(request.get_json(silent=True) or {})
+    sid = parse_uuid(payload.subject_id, "subject_id")
+    _, org_id = resolve_subject_org_id(sid)
+    ensure_author_for_org(ctx, org_id)
+    if payload.status == "published" and not ctx.can_publish_in_org(org_id):
+        raise AppError("FORBIDDEN", "Apenas administradores podem publicar trilhas.", 403)
+
+    next_pos = (
+        db.session.scalar(
+            select(func.coalesce(func.max(LearningPath.position), -1)).where(
+                LearningPath.subject_id == sid
+            )
+        )
+        + 1
+    )
+    lp = LearningPath(
+        organization_id=org_id,
+        subject_id=sid,
+        unit_id=None,
+        title=payload.title.strip(),
+        description=payload.description.strip(),
+        image_url=payload.image_url.strip(),
+        objective=payload.objective.strip(),
+        target_audience=payload.target_audience.strip(),
+        difficulty=payload.difficulty,
+        position=next_pos,
+        status=payload.status,
+        created_by_id=ctx.user_id,
+    )
+    db.session.add(lp)
+    db.session.flush()
+    record_audit_log("builder.trail_created", "learning_path", lp.id, organization_id=org_id)
+    db.session.commit()
+    fresh = _load_trail_with_items(lp.id) or lp
+    return jsonify(_serialize_trail(fresh, include_items=True)), 201
+
+
+@studio_blp.route("/trails/<trail_id>", methods=["GET", "PATCH", "DELETE"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def studio_trail_detail(trail_id: str):
+    ctx = get_current_access()
+    tid = parse_uuid(trail_id, "trail_id")
+    lp = _load_trail_with_items(tid)
+    if lp is None:
+        raise AppError("NOT_FOUND", "Trilha não encontrada.", 404)
+    _, org_id = (
+        resolve_subject_org_id(lp.subject_id) if lp.subject_id else (None, lp.organization_id)
+    )
+    ensure_author_for_org(ctx, org_id)
+
+    if request.method == "GET":
+        return jsonify(_serialize_trail(lp, include_items=True)), 200
+
+    if request.method == "DELETE":
+        # Detach any legacy modules.learning_path_id explicitly; never delete modules/lessons.
+        for mod in list(lp.modules):
+            mod.learning_path_id = None
+        record_audit_log("builder.trail_deleted", "learning_path", lp.id, organization_id=org_id)
+        db.session.delete(lp)
+        db.session.commit()
+        return jsonify({"message": "Trilha removida sem afetar módulos ou lições."}), 200
+
+    payload = TrailUpdate.model_validate(request.get_json(silent=True) or {})
+    if payload.title is not None:
+        lp.title = payload.title.strip()
+    if payload.description is not None:
+        lp.description = payload.description.strip()
+    if payload.image_url is not None:
+        lp.image_url = payload.image_url.strip()
+    if payload.objective is not None:
+        lp.objective = payload.objective.strip()
+    if payload.target_audience is not None:
+        lp.target_audience = payload.target_audience.strip()
+    if payload.difficulty is not None:
+        lp.difficulty = payload.difficulty
+    if payload.position is not None:
+        lp.position = payload.position
+    if payload.status is not None:
+        if payload.status == "published" and not ctx.can_publish_in_org(org_id):
+            raise AppError("FORBIDDEN", "Apenas administradores podem publicar trilhas.", 403)
+        lp.status = payload.status
+    record_audit_log("builder.trail_updated", "learning_path", lp.id, organization_id=org_id)
+    db.session.commit()
+    fresh = _load_trail_with_items(lp.id) or lp
+    return jsonify(_serialize_trail(fresh, include_items=True)), 200
+
+
+@studio_blp.route("/trails/<trail_id>/items", methods=["POST"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def studio_trail_add_item(trail_id: str):
+    ctx = get_current_access()
+    tid = parse_uuid(trail_id, "trail_id")
+    lp = db.session.get(LearningPath, tid)
+    if lp is None:
+        raise AppError("NOT_FOUND", "Trilha não encontrada.", 404)
+    _, org_id = (
+        resolve_subject_org_id(lp.subject_id) if lp.subject_id else (None, lp.organization_id)
+    )
+    ensure_author_for_org(ctx, org_id)
+
+    payload = TrailItemAdd.model_validate(request.get_json(silent=True) or {})
+    target_uuid = parse_uuid(payload.target_id, "target_id")
+
+    if payload.item_type == "module":
+        mod = db.session.get(Module, target_uuid)
+        if mod is None:
+            raise AppError("NOT_FOUND", "Módulo não encontrado.", 404)
+        if lp.subject_id and mod.subject_id != lp.subject_id:
+            raise AppError("INVALID_ITEM", "O módulo deve pertencer à disciplina da trilha.", 422)
+        exists = db.session.scalar(
+            select(LearningPathItem.id).where(
+                LearningPathItem.learning_path_id == tid,
+                LearningPathItem.module_id == mod.id,
+            )
+        )
+        if exists:
+            raise AppError("DUPLICATE_ITEM", "Este módulo já faz parte da trilha.", 409)
+        mod_id, les_id = mod.id, None
+    else:
+        lesson = db.session.get(Lesson, target_uuid)
+        if lesson is None:
+            raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
+        if lp.subject_id and lesson_subject_id(lesson) != lp.subject_id:
+            raise AppError("INVALID_ITEM", "A lição deve pertencer à disciplina da trilha.", 422)
+        exists = db.session.scalar(
+            select(LearningPathItem.id).where(
+                LearningPathItem.learning_path_id == tid,
+                LearningPathItem.lesson_id == lesson.id,
+            )
+        )
+        if exists:
+            raise AppError("DUPLICATE_ITEM", "Esta lição já faz parte da trilha.", 409)
+        mod_id, les_id = None, lesson.id
+
+    next_pos = (
+        db.session.scalar(
+            select(func.coalesce(func.max(LearningPathItem.position), -1)).where(
+                LearningPathItem.learning_path_id == tid
+            )
+        )
+        + 1
+    )
+    item = LearningPathItem(
+        learning_path_id=tid,
+        item_type=payload.item_type,
+        module_id=mod_id,
+        lesson_id=les_id,
+        position=next_pos,
+    )
+    db.session.add(item)
+    db.session.commit()
+    fresh = _load_trail_with_items(tid) or lp
+    return jsonify(_serialize_trail(fresh, include_items=True)), 201
+
+
+@studio_blp.route("/trails/<trail_id>/items/<item_id>", methods=["DELETE"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def studio_trail_remove_item(trail_id: str, item_id: str):
+    ctx = get_current_access()
+    tid = parse_uuid(trail_id, "trail_id")
+    iid = parse_uuid(item_id, "item_id")
+    lp = db.session.get(LearningPath, tid)
+    if lp is None:
+        raise AppError("NOT_FOUND", "Trilha não encontrada.", 404)
+    _, org_id = (
+        resolve_subject_org_id(lp.subject_id) if lp.subject_id else (None, lp.organization_id)
+    )
+    ensure_author_for_org(ctx, org_id)
+
+    item = db.session.scalar(
+        select(LearningPathItem).where(
+            LearningPathItem.id == iid, LearningPathItem.learning_path_id == tid
+        )
+    )
+    if item is None:
+        raise AppError("NOT_FOUND", "Item da trilha não encontrado.", 404)
+    db.session.delete(item)
+    db.session.flush()
+    _resequence(LearningPathItem, LearningPathItem.learning_path_id == tid)
+    db.session.commit()
+    fresh = _load_trail_with_items(tid) or lp
+    return jsonify(_serialize_trail(fresh, include_items=True)), 200
+
+
+@studio_blp.route("/trails/<trail_id>/items/reorder", methods=["PUT"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def studio_trail_reorder_items(trail_id: str):
+    ctx = get_current_access()
+    tid = parse_uuid(trail_id, "trail_id")
+    lp = db.session.get(LearningPath, tid)
+    if lp is None:
+        raise AppError("NOT_FOUND", "Trilha não encontrada.", 404)
+    _, org_id = (
+        resolve_subject_org_id(lp.subject_id) if lp.subject_id else (None, lp.organization_id)
+    )
+    ensure_author_for_org(ctx, org_id)
+
+    payload = TrailItemsReorder.model_validate(request.get_json(silent=True) or {})
+    ordered_uuids = [parse_uuid(i, "ordered_ids[]") for i in payload.ordered_ids]
+    existing = db.session.scalars(
+        select(LearningPathItem).where(LearningPathItem.learning_path_id == tid)
+    ).all()
+    by_id = {x.id: x for x in existing}
+    if set(ordered_uuids) != set(by_id.keys()) or len(ordered_uuids) != len(by_id):
+        raise AppError("REORDER_MISMATCH", "ordered_ids deve conter todos os itens da trilha.", 422)
+    for idx, item_uuid in enumerate(ordered_uuids):
+        by_id[item_uuid].position = idx
+    db.session.commit()
+    fresh = _load_trail_with_items(tid) or lp
+    return jsonify(_serialize_trail(fresh, include_items=True)), 200
+
+
+@studio_blp.route("/lessons/<lesson_id>/references", methods=["GET"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def studio_lesson_references(lesson_id: str):
+    """Returns independent trails referencing this lesson directly or via its module."""
+    ctx = get_current_access()
+    lid = parse_uuid(lesson_id, "lesson_id")
+    lesson = db.session.get(Lesson, lid)
+    if lesson is None:
+        raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
+    subj = resolve_lesson_subject(lesson)
+    ensure_author_for_org(ctx, subj.organization_id)
+
+    trails = db.session.scalars(
+        select(LearningPath)
+        .join(LearningPathItem, LearningPathItem.learning_path_id == LearningPath.id)
+        .where(
+            or_(
+                LearningPathItem.lesson_id == lesson.id,
+                LearningPathItem.module_id == lesson.module_id,
+            )
+        )
+        .distinct()
+    ).all()
+    return jsonify(
+        {
+            "lesson_id": str(lesson.id),
+            "trails": [{"id": str(t.id), "title": t.title, "status": t.status} for t in trails],
+        }
+    ), 200
 
 
 # Re-exported for lesson-level relations and filters used by routes/tests.

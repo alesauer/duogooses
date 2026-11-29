@@ -22,6 +22,7 @@ from app.modules.content.models import (
     Competency,
     DegreeProgram,
     LearningPath,
+    LearningPathItem,
     Lesson,
     Module,
     Subject,
@@ -190,6 +191,9 @@ def cmd_seed_demo() -> None:
             subject_id=subj1.id,
             title="Trilha 1 — Tendência Central e Dispersão",
             description="Sessões curtas com prática ativa e revisão inteligente.",
+            objective="Dominar medidas de posição e dispersão em amostras reais.",
+            target_audience="Estudantes iniciantes de graduação",
+            difficulty="easy",
             position=0,
             status="published",
             created_by_id=teacher.id,
@@ -198,6 +202,8 @@ def cmd_seed_demo() -> None:
         db.session.flush()
 
         m1 = Module(
+            subject_id=subj1.id,
+            unit_id=u1.id,
             learning_path_id=lp1.id,
             title="Módulo 1 — Média, Mediana e Moda",
             description="Quando cada medida representa melhor uma amostra.",
@@ -207,6 +213,14 @@ def cmd_seed_demo() -> None:
         )
         db.session.add(m1)
         db.session.flush()
+        db.session.add(
+            LearningPathItem(
+                learning_path_id=lp1.id,
+                item_type="module",
+                module_id=m1.id,
+                position=0,
+            )
+        )
 
         lesson1 = Lesson(
             module_id=m1.id,
@@ -457,12 +471,18 @@ def cmd_seed_demo() -> None:
             unit_id=u2.id,
             subject_id=subj2.id,
             title="Trilha 1 — Hipóteses e Evidências",
+            description="Percurso essencial de pensamento crítico e validação empírica.",
+            objective="Distinguir evidência causal de correlação espúria.",
+            target_audience="Estudantes de graduação",
+            difficulty="medium",
             position=0,
             status="published",
         )
         db.session.add(lp2)
         db.session.flush()
         m2 = Module(
+            subject_id=subj2.id,
+            unit_id=u2.id,
             learning_path_id=lp2.id,
             title="Módulo 1 — Causalidade vs Correlação",
             position=0,
@@ -470,6 +490,14 @@ def cmd_seed_demo() -> None:
         )
         db.session.add(m2)
         db.session.flush()
+        db.session.add(
+            LearningPathItem(
+                learning_path_id=lp2.id,
+                item_type="module",
+                module_id=m2.id,
+                position=0,
+            )
+        )
         l_met = Lesson(
             module_id=m2.id,
             title="Lição 1 — Correlação Não É Causalidade",

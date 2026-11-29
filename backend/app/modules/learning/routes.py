@@ -11,7 +11,7 @@ from app.core.errors import AppError
 from app.core.security import get_current_access, parse_uuid, require_auth
 from app.core.time import isoformat_utc
 from app.extensions import db
-from app.modules.content.models import LearningPath, Lesson, Module, Subject, Unit
+from app.modules.content.models import Lesson, Module, Subject, Unit
 from app.modules.content.service import subject_visibility_filter
 from app.modules.learning.models import Attempt, LessonSession, ProgressRecord
 from app.modules.learning.service import (
@@ -152,16 +152,14 @@ def route_my_progress():
     prog_by_lesson = {p.lesson_id: p for p in progress_rows}
 
     published_lessons = db.session.execute(
-        select(Lesson, Module, LearningPath, Unit, Subject)
+        select(Lesson, Module, Unit, Subject)
         .join(Module, Module.id == Lesson.module_id)
-        .join(LearningPath, LearningPath.id == Module.learning_path_id)
-        .join(Unit, Unit.id == LearningPath.unit_id)
-        .join(Subject, Subject.id == Unit.subject_id)
+        .join(Subject, Subject.id == Module.subject_id)
+        .outerjoin(Unit, Unit.id == Module.unit_id)
         .where(Subject.status == "published", Lesson.status == "published", vis)
         .order_by(
             Subject.title.asc(),
-            Unit.position.asc(),
-            LearningPath.position.asc(),
+            Unit.position.asc().nulls_last(),
             Module.position.asc(),
             Lesson.position.asc(),
         )
@@ -171,7 +169,7 @@ def route_my_progress():
     lesson_progress_map: dict[str, dict[str, Any]] = {}
     next_recommended: dict[str, Any] | None = None
 
-    for lesson, mod, lp, _unit, subj in published_lessons:
+    for lesson, mod, unit, subj in published_lessons:
         sid = str(subj.id)
         if sid not in subjects_summary:
             subjects_summary[sid] = {
@@ -194,8 +192,8 @@ def route_my_progress():
                 "lesson_id": str(lesson.id),
                 "lesson_title": lesson.title,
                 "module_title": mod.title,
-                "learning_path_id": str(lp.id),
-                "learning_path_title": lp.title,
+                "learning_path_id": str(mod.learning_path_id) if mod.learning_path_id else "",
+                "learning_path_title": unit.title if unit else mod.title,
                 "subject_id": sid,
                 "subject_title": subj.title,
                 "estimated_minutes": lesson.estimated_minutes,
