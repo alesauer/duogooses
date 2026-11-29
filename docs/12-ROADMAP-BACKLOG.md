@@ -1,76 +1,71 @@
 # Roadmap e backlog inicial
 
 ## Fase 0 — Discovery e fundação documental
-- [ ] Definir nome provisório da plataforma (não bloquear desenvolvimento por escolha de disciplina).
-- [ ] Validar personas com usuários.
-- [ ] Confirmar critérios de sucesso do piloto.
-- [ ] Criar repositório, CI e estrutura inicial.
-- [ ] Aprovar ADRs de arquitetura essenciais.
+- [x] Definir nome provisório de trabalho configurável (`DuoGooses` via `VITE_APP_NAME`; nome comercial definitivo permanece `PENDENTE` sem bloquear desenvolvimento).
+- [ ] Validar personas com usuários reais (pós-entrega técnica).
+- [ ] Confirmar critérios comerciais de sucesso do piloto.
+- [x] Criar repositório monorepo, CI (`.github/workflows/ci.yml`) e estrutura inicial.
+- [x] Aprovar e registrar ADRs arquiteturais essenciais (`ADR-001` a `ADR-014`).
 
 ## Fase 1 — Design System e fundação técnica
-- [ ] React/Vite/TypeScript.
-- [ ] Tailwind e tokens visuais.
-- [ ] Componentes base e learning-ui inicial.
-- [ ] Flask app factory e configuração.
-- [ ] PostgreSQL e migrations.
-- [ ] Docker Compose local.
-- [ ] CI frontend/backend.
-- [ ] Deploy inicial no Dokploy.
+- [x] React 19 / Vite 6 / TypeScript strict.
+- [x] Tailwind CSS 4 e tokens visuais mobile-first.
+- [x] Componentes base (`components/ui/`) e biblioteca `components/learning-ui/` completa (19 componentes + mascote original).
+- [x] Flask 3.1 app factory, logging JSON estruturado, OpenAPI e configuração segura.
+- [x] PostgreSQL 16 e migrations Alembic (`0001` a `0004`, testadas em upgrade e downgrade).
+- [x] Docker Compose local (`docker-compose.yml` + `docker-compose.dev.yml`) e produção Dokploy (`docker-compose.dokploy.yml`).
+- [x] CI frontend/backend no GitHub Actions.
+- [ ] Deploy remoto no Dokploy (stack pronta em `docker-compose.dokploy.yml`; aguardando domínio e credenciais/acesso do painel Dokploy).
 
 ## Fase 2 — Identidade e conteúdo
-- [ ] Implementar Content Builder administrativo completo para cadastrar cursos, disciplinas e toda a hierarquia de conteúdo.
-- [ ] Garantir que a plataforma possa ser entregue vazia e populada posteriormente pela interface.
-- [ ] Cadastro/login/refresh/logout.
-- [ ] Papéis e permissões.
-- [ ] Organizações e memberships.
-- [ ] Catálogo de disciplina.
-- [ ] Unidades, trilhas, módulos e lições.
-- [ ] Editor e fluxo editorial.
-- [ ] Versionamento básico de conteúdo.
+- [x] Content Builder administrativo completo pela interface web para cursos, disciplinas, competências, unidades, trilhas, módulos, lições e atividades.
+- [x] Plataforma entregue 100% genérica e vazia por padrão, com comando opt-in `seed-demo` claramente marcado `[Exemplo]`.
+- [x] Cadastro/login/refresh rotativo com detecção de reuso/logout/recuperação de senha.
+- [x] Papéis e permissões RBAC (`platform_admin`, `org_admin`, `teacher`, `student`) validados no servidor.
+- [x] Organizações, memberships, turmas e matrículas com isolamento multi-tenant testado.
+- [x] Catálogo de disciplinas publicadas.
+- [x] Unidades, trilhas, módulos e lições com reordenação drag-and-drop (`@dnd-kit`), duplicação e import/export JSON.
+- [x] Editor rico TipTap + KaTeX, preview antes da publicação e fluxo editorial (`draft` → `in_review` → `approved` → `published` → `archived`).
+- [x] Versionamento imutável (`lesson_versions` e `activity_versions`).
 
 ## Fase 3 — Motor de aprendizagem
-- [ ] Contrato extensível de atividades.
-- [ ] Múltipla escolha e verdadeiro/falso.
-- [ ] Associação e ordenação.
-- [ ] Flashcards.
-- [ ] Tentativas e correção no backend.
-- [ ] Feedback explicativo.
-- [ ] Progresso e retomada.
+- [x] Contrato polimórfico extensível de atividades validado por Pydantic v2.
+- [x] Múltipla escolha e verdadeiro/falso.
+- [x] Associação de pares e ordenação lógica (`@dnd-kit` + controles acessíveis de teclado).
+- [x] Flashcards e preenchimento de lacunas.
+- [x] Tentativas e correção autoritativa no backend sem exposição de gabarito.
+- [x] Feedback explicativo pedagógico.
+- [x] Progresso por lição/disciplina e retomada de sessões interrompidas.
 
 ## Fase 4 — Gamificação
-- [ ] Ledger de XP.
-- [ ] Regras idempotentes.
-- [ ] Níveis.
-- [ ] Streak e timezone.
-- [ ] Conquistas.
-- [ ] Jornada visual.
-- [ ] Metas diárias.
+- [x] Ledger imutável de XP (`xp_transactions`).
+- [x] Regras idempotentes e proteção anti-farming (cooldown 12h).
+- [x] Níveis configuráveis (`level_definitions`).
+- [x] Streak diário com fuso horário explícito IANA (`timezone`).
+- [x] Conquistas e missões diárias/semanais.
+- [x] Jornada visual (`LearningPath` + `LessonNode` + `CompletionCelebration`).
+- [x] Metas diárias (`DailyGoal`).
 
 ## Fase 5 — PWA e offline
-- [ ] Manifest e instalação.
-- [ ] Service worker e estratégia de cache.
-- [ ] IndexedDB.
-- [ ] Download explícito de lições.
-- [ ] Fila offline.
-- [ ] Endpoint de sincronização.
-- [ ] Testes de conflito e logout.
+- [x] Manifest e instalação PWA (`vite-plugin-pwa`, ícones originais).
+- [x] Service worker com cache exclusivo de assets estáticos (`/api/*` em `NetworkOnly`).
+- [x] IndexedDB atrás do adaptador `src/adapters/storage.ts` (preparado para Capacitor).
+- [x] Download explícito de lições sanitizadas (sem gabarito).
+- [x] Fila offline idempotente (`client_event_id`).
+- [x] Endpoint `POST /api/v1/sync/batch` com preservação de respostas em conflitos de versão.
+- [x] Testes de conflito, idempotência e limpeza de dados locais no logout.
 
 ## Fase 6 — Professor, IA e adaptação
-- [ ] Painel de professor.
-- [ ] Indicadores de turma.
-- [ ] AI provider abstraction.
-- [ ] Explicação contextual de erros.
-- [ ] Assistência de criação de questões.
-- [ ] Revisão inteligente inicial.
-- [ ] Domínio por competência.
+- [x] Painel do professor com gráficos Recharts e fila editorial.
+- [x] Indicadores de turma e desempenho individual por organização.
+- [x] AI provider abstraction (`AIProvider` configurável + fallback local pedagógico gratuito).
+- [x] Explicação contextual de erros isolada por tentativa do próprio estudante.
+- [x] Assistência de criação de questões como rascunho IA com aprovação obrigatória.
+- [x] Revisão inteligente com repetição espaçada (`review_items`, `ReviewSession`).
+- [x] Domínio por competência (`mastery_records`, `SkillMastery`) separado de XP.
 
 ## Fase 7 — Piloto e evolução
-- [ ] Validar o fluxo de cadastro de conteúdo com dados demonstrativos, sem exigir disciplina real/piloto.
-- [ ] Testes com 30–50 estudantes como hipótese inicial.
-- [ ] Medir retenção e aprendizagem.
-- [ ] Corrigir UX e pedagogia.
-- [ ] Validar cadastro de uma segunda disciplina pela interface, sem alteração de código.
-- [ ] Avaliar Capacitor após validação PWA.
-
-## Regra
-Não iniciar várias fases em paralelo sem capacidade e dependências claras. Cada épico precisa de critérios de aceite e evidências de teste.
+- [x] Validar o fluxo de cadastro de conteúdo com dados demonstrativos, sem exigir disciplina piloto fixa.
+- [ ] Testes piloto com 30–50 estudantes reais.
+- [ ] Medir retenção e evolução de aprendizagem em campo.
+- [ ] Avaliar empacotamento Capacitor Android/iOS após validação PWA.

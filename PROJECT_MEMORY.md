@@ -140,11 +140,12 @@ Fora do primeiro MVP: marketplace público, ligas avançadas, aplicativo publica
 - **Fase 0 & 1 (Fundação técnica e ADRs) — CONFIRMADO**:
   - ADRs ADR-001 e ADR-007 a ADR-014 registrados em `docs/15-DECISIONS-ADRS.md`.
   - Monorepo criado com `backend/`, `frontend/`, `infra/`, `docker-compose*.yml`, `.env.example` e CI `.github/workflows/ci.yml`.
-- **Fase 2, 3, 4, 5 (backend) e 6 (backend) — CONFIRMADO**:
+- **Fase 2, 3, 4, 5 e 6 (Backend + Frontend + PWA + Docker Compose) — CONFIRMADO**:
   - Migrations `0001_identity_rbac_tenants`, `0002_content_builder`, `0003_learning_engines`, `0004_sync_ai_analytics` validadas (`downgrade base` → `upgrade head`) no PostgreSQL 16.
-  - Módulos completos e testados: `auth`, `users` (LGPD), `organizations` (multi-tenancy + turmas + matrículas), `content` (Content Builder completo + fluxo editorial + versionamento imutável + reorder + duplicação + import/export), `learning` (correção autoritativa dos 6 tipos de atividade), `gamification` (XP ledger idempotente + anti-farming + níveis + streak por timezone + missões + conquistas), `adaptive` (domínio separado de XP + revisão espaçada), `sync` (download offline seguro + `/sync/batch` idempotente com preservação em conflito), `ai_tutor` (abstração de provedor + fallback local gratuito + contabilidade + revisão obrigatória de rascunhos IA), `analytics` (painel docente/institucional) e `cli.py` (`seed-demo` opcional).
-  - 17/17 testes Pytest passando contra PostgreSQL 16 real + Ruff sem erros.
-- **Próximo**: Frontend completo (Design System, `learning-ui`, jornada gamificada do aluno, Content Builder visual com TipTap + dnd-kit + KaTeX + Preview, Painel do Professor com Recharts, PWA offline com IndexedDB) e subida do stack Docker completo.
+  - Backend completo e validado (17/17 testes Pytest contra PostgreSQL 16 + Ruff sem erros): `auth`, `users` (LGPD), `organizations` (multi-tenancy + turmas + matrículas), `content` (Content Builder + fluxo editorial + versionamento imutável + reorder + duplicação + import/export), `learning`, `gamification`, `adaptive`, `sync`, `ai_tutor`, `analytics` e `cli.py` (`seed-demo` opcional).
+  - Frontend completo mobile-first e PWA validado (`tsc --noEmit`, `eslint .` sem warnings, Vitest 6/6, build PWA `dist/sw.js` + `manifest.webmanifest`): Design System, 19 componentes `learning-ui` + mascote original, 6 tipos de atividade interativos, Content Builder visual (TipTap + `@dnd-kit` + KaTeX + Preview + IA), Painel Docente (Recharts + turmas/matrículas) e adaptadores offline IndexedDB preparados para Capacitor.
+  - Stack Docker Compose completo em execução e validado com smoke tests (`infra/smoke_test.py`) com todos os 5 serviços saudáveis (`frontend`, `backend`, `worker`, `postgres`, `redis`).
+- **Pendência externa para deploy remoto**: credenciais/acesso do painel Dokploy e domínio de produção (`docker-compose.dokploy.yml` pronto para publicação imediata).
 
 ## 10. Como retomar em outra máquina
 

@@ -72,19 +72,19 @@ def cmd_seed_demo() -> None:
         ensure_gamification_catalog()
 
         admin = _upsert_user(
-            "admin@duogooses.local",
+            "admin@duogooses.edu.br",
             "AdminDemo123!",
             "Admin Demonstração",
             ["platform_admin", "org_admin", "teacher", "student"],
         )
         teacher = _upsert_user(
-            "prof@duogooses.local",
+            "prof@duogooses.edu.br",
             "ProfDemo123!",
             "Profa. Helena (Exemplo)",
             ["teacher", "student"],
         )
         student = _upsert_user(
-            "aluno@duogooses.local",
+            "aluno@duogooses.edu.br",
             "AlunoDemo123!",
             "Lucas Estudante (Exemplo)",
             ["student"],
@@ -532,9 +532,9 @@ def cmd_seed_demo() -> None:
         publish_lesson_snapshot(l_met, admin_ctx)
 
         print("Seed demonstrativo [Exemplo] concluído!")
-        print("  Admin:     admin@duogooses.local / AdminDemo123!")
-        print("  Professor: prof@duogooses.local  / ProfDemo123!")
-        print("  Estudante: aluno@duogooses.local / AlunoDemo123!")
+        print("  Admin:     admin@duogooses.edu.br / AdminDemo123!")
+        print("  Professor: prof@duogooses.edu.br  / ProfDemo123!")
+        print("  Estudante: aluno@duogooses.edu.br / AlunoDemo123!")
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -4,21 +4,34 @@ Mudanças relevantes em ordem cronológica inversa. Não registrar cada alteraç
 
 ## Unreleased
 
+### 2026-11-28 — Frontend mobile-first completo, Design System, Content Builder visual, Painel Docente e PWA Offline [Fase 1..6]
+- Added: Design System mobile-first (`components/ui/` + `components/learning-ui/`) com mascote original `Mascot`, `LearningPath`, `LessonNode`, `LessonHeader`, `ExerciseShell`, `QuizCard`, `TrueFalse`, `MatchingExercise`, `OrderingExercise` (`@dnd-kit`), `Flashcard`, `FillBlankExercise`, `XPReward`, `StreakWidget`, `DailyGoal`, `AchievementCard`, `SkillMastery`, `ReviewSession`, `CompletionCelebration`, `BottomNavigation` e `ResponsiveSidebar`.
+- Added: renderização matemática segura com KaTeX (`MathText`) e editor rico TipTap no Content Builder.
+- Added: `ContentBuilderPage` completo para cadastrar cursos/disciplinas/unidades/trilhas/módulos/lições/atividades, reordenação drag-and-drop, duplicação, exportação/importação JSON, preview do aluno, fluxo editorial e rascunhos assistidos por IA.
+- Added: `TeacherDashboardPage` com gráficos Recharts, fila de revisão editorial e gestão de turmas/matrículas.
+- Added: adaptadores desacoplados para Capacitor futuro (`src/adapters/storage.ts` IndexedDB + `connectivity.ts`), download explícito offline, fila idempotente `/sync/batch` e limpeza completa no logout.
+- Added: testes frontend Vitest + Testing Library (6/6) e code splitting por rota (`React.lazy`).
+
+### 2026-11-28 — Sync Offline Idempotente, Tutor IA supervisionado, Analytics Docente e CLI demonstrativo [RF-070..095]
+- Added: migration `0004_sync_ai_analytics` (`sync_event_receipts`, `ai_interactions`).
+- Added: `/api/v1/lessons/{id}/offline-bundle` (sem gabarito) e `/api/v1/sync/batch` idempotente com preservação de respostas em conflitos de versão.
+- Added: `/api/v1/ai/explain-error`, `/api/v1/ai/suggest-activities` e `/api/v1/ai/usage` com abstração de provedor, fallback pedagógico local gratuito, sanitização contra prompt injection e revisão obrigatória de rascunhos IA.
+- Added: `/api/v1/analytics/overview` e `/api/v1/analytics/classes/{id}` com isolamento multi-tenant.
+- Added: CLI `python -m app.cli seed-demo` opcional (instalação inicia vazia por padrão).
+
+### 2026-11-28 — Motores de Aprendizagem, Gamificação e Domínio Adaptativo [RF-030..061]
+- Added: migration `0003_learning_engines` (`lesson_sessions`, `attempts`, `progress_records`, `xp_transactions`, `level_definitions`, `streak_records`, `achievements`, `user_achievements`, `missions`, `mission_progress`, `mastery_records`, `review_items`).
+- Added: correção autoritativa no servidor para os 6 tipos de atividade, ledger imutável de XP com idempotência e anti-farming (12h), níveis, streak com timezone explícito, missões, conquistas, domínio separado de XP e revisão espaçada.
+
+### 2026-11-28 — Content Builder API, Fluxo Editorial e Versionamento Imutável [RF-010..029]
+- Added: migration `0002_content_builder` (hierarquia completa + `lesson_versions` e `activity_versions`).
+- Added: CRUD completo `/api/v1/builder/*`, reordenação transacional, duplicação, exportação/importação JSON, preview antes da publicação, fluxo editorial (`draft` → `in_review` → `approved` → `published` → `archived`) e catálogo do aluno sem exposição de gabarito.
+
 ### 2026-11-28 — Autenticação JWT + Refresh rotativo, RBAC, Multi-tenancy e LGPD [RF-001..005, RF-080..082]
-- Added: modelos e migration Alembic (`038996967862_identity_rbac_tenants`) para `users`, `roles`, `user_roles`, `refresh_tokens`, `password_reset_tokens`, `organizations`, `organization_memberships`, `classes`, `enrollments` e `audit_logs`.
-- Added: endpoints `/api/v1/auth/*` com Argon2id, Access JWT curto, Refresh Token rotativo com detecção de reuso por família, cookies `HttpOnly` + CSRF double-submit e modo Capacitor.
-- Added: endpoints `/api/v1/users/me*` (perfil, preferências, exportação e anonimização LGPD), `/api/v1/admin/users*`, `/api/v1/audit-logs` e `/api/v1/organizations/*` (membros, turmas e matrículas).
-- Security: suíte de testes de isolamento cross-tenant e detecção de reuso de refresh token validada em PostgreSQL 16 (9/9 passando).
+- Added: migration `0001_identity_rbac_tenants` (`users`, `roles`, `user_roles`, `refresh_tokens`, `password_reset_tokens`, `organizations`, `organization_memberships`, `classes`, `enrollments`, `audit_logs`).
+- Added: `/api/v1/auth/*` com Argon2id, Access JWT curto, Refresh Token rotativo com detecção de reuso por família, cookies `HttpOnly` + CSRF double-submit e compatibilidade Capacitor.
+- Added: `/api/v1/users/me*`, exportação e anonimização LGPD, gestão de papéis e `/api/v1/organizations/*` com isolamento multi-tenant testado.
 
 ### 2026-11-28 — Fundação do monorepo, ADRs, Docker Compose, CI e PWA shell
-- Added: estrutura monorepo (`backend/`, `frontend/`, `infra/`, `.github/workflows/ci.yml`).
-- Added: Flask 3.1 app factory com OpenAPI (`/api/v1/openapi.json`), `/api/v1/health`, `/api/v1/ready`, logging JSON, Alembic, Celery e Dockerfile multi-stage.
-- Added: React 19 + Vite 6 + TypeScript strict + Tailwind CSS 4 + `vite-plugin-pwa` + Nginx reverse proxy e ícones PWA originais.
-- Added: `docker-compose.yml`, `docker-compose.dev.yml`, `docker-compose.dokploy.yml` e `.env.example`.
-- Docs: registrados ADRs 007–014 em `docs/15-DECISIONS-ADRS.md` e atualizado guia de deploy em `docs/18-DEPLOYMENT-OPERATIONS.md`.
-
-### Inicial
-- Criada estrutura inicial de documentação de produto e engenharia.
-- Stack proposta: React/Vite/TypeScript, Flask, PostgreSQL, Docker Compose e Dokploy.
-- Requisito mobile-first, PWA e preparação futura para Capacitor.
-- Memória portátil definida em `PROJECT_MEMORY.md`.
+- Added: estrutura monorepo (`backend/`, `frontend/`, `infra/`, `.github/workflows/ci.yml`), Dockerfiles multi-stage, `docker-compose.yml`, `docker-compose.dev.yml`, `docker-compose.dokploy.yml` e `.env.example`.
+- Docs: registrados ADRs 007–014 em `docs/15-DECISIONS-ADRS.md` e guia operacional em `docs/18-DEPLOYMENT-OPERATIONS.md`.
