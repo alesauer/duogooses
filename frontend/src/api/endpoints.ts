@@ -253,6 +253,36 @@ export const api = {
     apiFetch<{ lesson_id: string; trails: Array<{ id: string; title: string; status: string }> }>(
       `/builder/lessons/${lessonId}/references`,
     ),
+  builderValidateLesson: (lessonId: string) =>
+    apiFetch<{ lesson_id: string; valid: boolean; issues: string[]; warnings: string[] }>(
+      `/builder/lessons/${lessonId}/validation`,
+    ),
+  builderListLessonVersions: (lessonId: string) =>
+    apiFetch<{
+      lesson_id: string;
+      current_version: number;
+      status: string;
+      has_unpublished_changes: boolean;
+      versions: Array<{
+        id: string;
+        version_number: number;
+        title: string;
+        summary: string;
+        estimated_minutes: number;
+        activity_count: number;
+        published_at: string;
+        published_by_name: string;
+        is_current: boolean;
+      }>;
+    }>(`/builder/lessons/${lessonId}/versions`),
+  builderPublishModule: (moduleId: string) =>
+    apiFetch<{
+      module_id: string;
+      published_count: number;
+      skipped_count: number;
+      published_lesson_ids: string[];
+      skipped: Array<{ lesson_id: string; title: string; issues: string[] }>;
+    }>(`/builder/modules/${moduleId}/publish`, { method: 'POST', body: {} }),
   builderGetSubjectReferencedTrails: (subjectId: string) =>
     apiFetch<{
       subject_id: string;

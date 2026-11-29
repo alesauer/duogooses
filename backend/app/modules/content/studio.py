@@ -38,6 +38,7 @@ from app.modules.content.models import (
     Lesson,
     LessonCompetency,
     LessonPrerequisite,
+    LessonVersion,
     Module,
     Subject,
     SubjectTeacher,
@@ -47,13 +48,16 @@ from app.modules.content.service import (
     build_subject_tree,
     ensure_author_for_org,
     export_subject_bundle,
+    has_unpublished_changes,
     import_subject_bundle,
+    publish_lesson_snapshot,
     resolve_lesson_subject,
     resolve_subject_org_id,
     serialize_activity_author,
     serialize_lesson_author,
     subject_visibility_filter,
     tenant_degree_filter,
+    validate_lesson_for_publish,
 )
 
 studio_blp = Blueprint(
@@ -1700,6 +1704,130 @@ def studio_lesson_references(lesson_id: str):
         {
             "lesson_id": str(lesson.id),
             "trails": [{"id": str(t.id), "title": t.title, "status": t.status} for t in trails],
+        }
+    ), 200
+
+
+@studio_blp.route("/lessons/<lesson_id>/validation", methods=["GET"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def studio_lesson_validation(lesson_id: str):
+    """Returns pre-publish validation issues and editorial warnings for a lesson."""
+    ctx = get_current_access()
+    lid = parse_uuid(lesson_id, "lesson_id")
+    lesson = db.session.scalar(
+        select(Lesson).options(selectinload(Lesson.activities)).where(Lesson.id == lid)
+    )
+    if lesson is None:
+        raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
+    subj = resolve_lesson_subject(lesson)
+    ensure_author_for_org(ctx, subj.organization_id)
+    issues, warnings = validate_lesson_for_publish(lesson)
+    return jsonify(
+        {
+            "lesson_id": str(lesson.id),
+            "valid": len(issues) == 0,
+            "issues": issues,
+            "warnings": warnings,
+        }
+    ), 200
+
+
+@studio_blp.route("/lessons/<lesson_id>/versions", methods=["GET"])
+@require_roles("platform_admin", "org_admin", "teacher")
+def studio_lesson_versions(lesson_id: str):
+    """Returns the immutable published snapshot history of a lesson."""
+    ctx = get_current_access()
+    lid = parse_uuid(lesson_id, "lesson_id")
+    lesson = db.session.get(Lesson, lid)
+    if lesson is None:
+        raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
+    subj = resolve_lesson_subject(lesson)
+    ensure_author_for_org(ctx, subj.organization_id)
+
+    versions = db.session.scalars(
+        select(LessonVersion)
+        .options(selectinload(LessonVersion.activity_versions))
+        .where(LessonVersion.lesson_id == lesson.id)
+        .order_by(LessonVersion.version_number.desc())
+    ).all()
+    pub_ids = {v.published_by_id for v in versions if v.published_by_id}
+    users_by_id: dict[uuid.UUID, str] = {}
+    if pub_ids:
+        for u in db.session.scalars(select(User).where(User.id.in_(pub_ids))).all():
+            users_by_id[u.id] = u.full_name
+
+    items = [
+        {
+            "id": str(v.id),
+            "version_number": v.version_number,
+            "title": v.title,
+            "summary": v.summary,
+            "estimated_minutes": v.estimated_minutes,
+            "activity_count": len(v.activity_versions),
+            "published_at": isoformat_utc(v.published_at),
+            "published_by_name": users_by_id.get(v.published_by_id, "Sistema")
+            if v.published_by_id
+            else "Sistema",
+            "is_current": lesson.published_version_id == v.id,
+        }
+        for v in versions
+    ]
+    return jsonify(
+        {
+            "lesson_id": str(lesson.id),
+            "current_version": lesson.version_number,
+            "status": lesson.status,
+            "has_unpublished_changes": has_unpublished_changes(lesson),
+            "versions": items,
+        }
+    ), 200
+
+
+@studio_blp.route("/modules/<module_id>/publish", methods=["POST"])
+@require_roles("platform_admin", "org_admin")
+def studio_publish_module(module_id: str):
+    """Explicitly publishes all valid lessons inside a module and reports any skipped lessons."""
+    ctx = get_current_access()
+    mid = parse_uuid(module_id, "module_id")
+    mod = db.session.scalar(
+        select(Module)
+        .options(selectinload(Module.lessons).selectinload(Lesson.activities))
+        .where(Module.id == mid)
+    )
+    if mod is None:
+        raise AppError("NOT_FOUND", "Módulo não encontrado.", 404)
+    _, org_id = resolve_subject_org_id(mod.subject_id)
+    if not ctx.can_publish_in_org(org_id):
+        raise AppError("FORBIDDEN", "Permissão insuficiente para publicar módulo.", 403)
+
+    published_ids: list[str] = []
+    skipped: list[dict[str, Any]] = []
+
+    for ls in sorted(mod.lessons, key=lambda x: x.position):
+        issues, _warnings = validate_lesson_for_publish(ls)
+        if issues:
+            skipped.append({"lesson_id": str(ls.id), "title": ls.title, "issues": issues})
+            continue
+        if ls.status not in {"approved", "published"} and not ctx.is_platform_admin:
+            ls.status = "approved"
+            ls.reviewed_by_id = ctx.user_id
+        try:
+            publish_lesson_snapshot(ls, ctx)
+            published_ids.append(str(ls.id))
+        except AppError as err:
+            skipped.append({"lesson_id": str(ls.id), "title": ls.title, "issues": [err.message]})
+
+    if published_ids:
+        mod.status = "published"
+        db.session.commit()
+
+    return jsonify(
+        {
+            "module_id": str(mod.id),
+            "published_count": len(published_ids),
+            "skipped_count": len(skipped),
+            "published_lesson_ids": published_ids,
+            "skipped": skipped,
         }
     ), 200
 

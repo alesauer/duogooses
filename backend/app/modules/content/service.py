@@ -585,13 +585,46 @@ def serialize_student_lesson(lesson: Lesson, version: LessonVersion) -> dict[str
     }
 
 
+def validate_lesson_for_publish(lesson: Lesson) -> tuple[list[str], list[str]]:
+    """Return (blocking_issues, editorial_warnings) for a lesson before publishing."""
+    issues: list[str] = []
+    warnings: list[str] = []
+
+    if len((lesson.title or "").strip()) < 2:
+        issues.append("Informe um título válido para a lição (mínimo de 2 caracteres).")
+    if (lesson.estimated_minutes or 0) <= 0:
+        issues.append("Defina um tempo estimado maior que 0 minutos.")
+    if not lesson.activities:
+        issues.append("Adicione pelo menos 1 atividade interativa antes de publicar.")
+    else:
+        for idx, act in enumerate(sorted(lesson.activities, key=lambda x: x.position), start=1):
+            if not (act.prompt or "").strip():
+                issues.append(f"Atividade {idx}: informe o enunciado da questão.")
+            try:
+                validate_activity_contract(act.activity_type, act.content_payload, act.answer_key)
+            except AppError as err:
+                issues.append(f"Atividade {idx}: {err.message}")
+
+    if not _html_has_text(lesson.content_html):
+        warnings.append("A lição ainda não possui conteúdo teórico/blocos no editor.")
+    if not (lesson.objective or "").strip():
+        warnings.append("Defina um objetivo pedagógico principal para orientar o estudante.")
+
+    return issues, warnings
+
+
 def publish_lesson_snapshot(lesson: Lesson, ctx: UserAccessContext) -> tuple[Lesson, LessonVersion]:
     subject = resolve_lesson_subject(lesson)
     if not ctx.can_publish_in_org(subject.organization_id):
         raise AppError("FORBIDDEN", "Permissão insuficiente para publicar lições.", 403)
-    if not lesson.activities:
+
+    issues, warnings = validate_lesson_for_publish(lesson)
+    if issues:
         raise AppError(
-            "VALIDATION_ERROR", "A lição precisa de ao menos 1 atividade para publicar.", 422
+            "VALIDATION_ERROR",
+            issues[0],
+            422,
+            details={"issues": issues, "warnings": warnings},
         )
 
     has_ai = lesson.ai_generated or any(a.ai_generated for a in lesson.activities)
@@ -607,9 +640,6 @@ def publish_lesson_snapshot(lesson: Lesson, ctx: UserAccessContext) -> tuple[Les
             "Envie a lição para revisão e aprovação antes de publicar.",
             409,
         )
-
-    for act in lesson.activities:
-        validate_activity_contract(act.activity_type, act.content_payload, act.answer_key)
 
     next_ver = (
         db.session.scalar(

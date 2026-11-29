@@ -4,11 +4,14 @@ import * as Dialog from '@radix-ui/react-dialog';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   Check,
+  CheckCircle2,
   ChevronRight,
   Download,
   Eye,
+  History,
   Layers,
   List,
   Loader2,
@@ -177,6 +180,30 @@ export function ContentBuilderPage() {
 
   const [aiLoading, setAiLoading] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: 'success' | 'error' } | null>(null);
+  const [leavePendingAction, setLeavePendingAction] = useState<(() => void) | null>(null);
+  const [publishValidationDialog, setPublishValidationDialog] = useState<{
+    issues: string[];
+    warnings: string[];
+    canOverride: boolean;
+  } | null>(null);
+  const [versionsDialog, setVersionsDialog] = useState<{
+    loading: boolean;
+    currentVersion: number;
+    hasUnpublishedChanges: boolean;
+    versions: Array<{
+      id: string;
+      version_number: number;
+      title: string;
+      summary: string;
+      estimated_minutes: number;
+      activity_count: number;
+      published_at: string;
+      published_by_name: string;
+      is_current: boolean;
+    }>;
+  } | null>(null);
+  const [publishModuleDialog, setPublishModuleDialog] = useState<StudioModule | null>(null);
+  const [publishingModule, setPublishingModule] = useState(false);
 
   const showToast = useCallback((message: string, tone: 'success' | 'error' = 'success') => {
     setToast({ message, tone });
@@ -369,10 +396,7 @@ export function ContentBuilderPage() {
         next();
         return;
       }
-      const proceed = window.confirm(
-        'Há alterações que ainda não foram sincronizadas com o servidor (mantidas localmente). Deseja sair mesmo assim?',
-      );
-      if (proceed) next();
+      setLeavePendingAction(() => next);
     },
     [dirty, flushSave],
   );
@@ -611,10 +635,9 @@ export function ContentBuilderPage() {
     }
   };
 
-  // Editorial publish / submit
-  const handlePublish = async (target: 'subject' | 'lesson') => {
+  // Editorial publish / submit with structured pre-publish validation
+  const executePublish = async (target: 'subject' | 'lesson') => {
     if (!tree) return;
-    if (target === 'lesson') await flushSave();
     const targetId = target === 'lesson' && activeLesson ? activeLesson.id : tree.id;
     const action = canPublish ? 'publish' : 'submit-review';
     try {
@@ -622,9 +645,75 @@ export function ContentBuilderPage() {
       if (target === 'lesson' && activeLesson) await loadLesson(activeLesson.id);
       await loadTree(tree.id);
       await loadCatalog();
+      setPublishValidationDialog(null);
       showToast(canPublish ? 'Conteúdo publicado!' : 'Enviado para revisão.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Erro ao publicar.', 'error');
+    }
+  };
+
+  const handlePublish = async (target: 'subject' | 'lesson') => {
+    if (!tree) return;
+    if (target === 'lesson' && activeLesson) {
+      await flushSave();
+      try {
+        const validation = await api.builderValidateLesson(activeLesson.id);
+        if (!validation.valid || validation.warnings.length > 0) {
+          setPublishValidationDialog({
+            issues: validation.issues,
+            warnings: validation.warnings,
+            canOverride: validation.valid,
+          });
+          return;
+        }
+      } catch {
+        // Fallback to server publish validation if pre-check fails transiently
+      }
+    }
+    await executePublish(target);
+  };
+
+  const handleOpenVersions = async () => {
+    if (!activeLesson) return;
+    setVersionsDialog({
+      loading: true,
+      currentVersion: activeLesson.version_number,
+      hasUnpublishedChanges: activeLesson.has_unpublished_changes,
+      versions: [],
+    });
+    try {
+      const res = await api.builderListLessonVersions(activeLesson.id);
+      setVersionsDialog({
+        loading: false,
+        currentVersion: res.current_version,
+        hasUnpublishedChanges: res.has_unpublished_changes,
+        versions: res.versions,
+      });
+    } catch (err) {
+      setVersionsDialog(null);
+      showToast(err instanceof Error ? err.message : 'Erro ao carregar histórico de versões.', 'error');
+    }
+  };
+
+  const handleConfirmPublishModule = async () => {
+    if (!publishModuleDialog || !tree) return;
+    setPublishingModule(true);
+    try {
+      const res = await api.builderPublishModule(publishModuleDialog.id);
+      await loadTree(tree.id);
+      await loadCatalog();
+      setPublishModuleDialog(null);
+      if (res.skipped_count > 0) {
+        showToast(
+          `${res.published_count} lição(ões) publicada(s); ${res.skipped_count} ignorada(s) por pendências.`,
+        );
+      } else {
+        showToast(`${res.published_count} lição(ões) do módulo publicada(s) com sucesso!`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erro ao publicar módulo.', 'error');
+    } finally {
+      setPublishingModule(false);
     }
   };
 
@@ -1088,6 +1177,7 @@ export function ContentBuilderPage() {
                   showToast('Competência adicionada.');
                 }}
                 onOpenFullPreview={() => navigate(`/lesson/${activeLesson.id}?preview=1`)}
+                onOpenVersions={() => void handleOpenVersions()}
               />
             )}
           </div>
@@ -1219,6 +1309,241 @@ export function ContentBuilderPage() {
                   className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-rose-700 cursor-pointer"
                 >
                   Excluir
+                </button>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {/* Pre-publish Validation Modal */}
+        <Dialog.Root
+          open={Boolean(publishValidationDialog)}
+          onOpenChange={(o) => !o && setPublishValidationDialog(null)}
+        >
+          <Dialog.Portal>
+            <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs" />
+            <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[94vw] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+              <div className="flex items-start justify-between gap-2">
+                <Dialog.Title className="text-base font-black text-slate-900">
+                  {publishValidationDialog?.canOverride
+                    ? 'Revisão antes de publicar'
+                    : 'Pendências obrigatórias para publicação'}
+                </Dialog.Title>
+                <button
+                  type="button"
+                  onClick={() => setPublishValidationDialog(null)}
+                  aria-label="Fechar"
+                  className="rounded-xl p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <Dialog.Description className="mt-1 text-xs font-semibold text-slate-500">
+                {publishValidationDialog?.canOverride
+                  ? 'A lição atende aos requisitos mínimos, mas identificamos pontos recomendados:'
+                  : 'Corrija os itens abaixo antes de disponibilizar esta lição aos estudantes:'}
+              </Dialog.Description>
+
+              <div className="mt-4 space-y-3">
+                {(publishValidationDialog?.issues.length ?? 0) > 0 && (
+                  <ul className="space-y-2 rounded-2xl border border-rose-200 bg-rose-50/70 p-3.5 text-xs font-bold text-rose-800">
+                    {publishValidationDialog?.issues.map((issue, idx) => (
+                      <li key={idx} className="flex items-start gap-2">
+                        <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                        <span>{issue}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {(publishValidationDialog?.warnings.length ?? 0) > 0 && (
+                  <ul className="space-y-2 rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs font-bold text-amber-900">
+                    {publishValidationDialog?.warnings.map((w, idx) => (
+                      <li key={idx} className="flex items-start gap-2">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                        <span>{w}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="mt-5 flex flex-wrap justify-end gap-2">
+                {!publishValidationDialog?.canOverride && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPublishValidationDialog(null);
+                      setActiveTab('activities');
+                    }}
+                    className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Ir para Atividades
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPublishValidationDialog(null)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  Revisar conteúdo
+                </button>
+                {publishValidationDialog?.canOverride && (
+                  <button
+                    type="button"
+                    onClick={() => void executePublish('lesson')}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#58CC02] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#4cb402] cursor-pointer"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    {canPublish ? 'Publicar mesmo assim' : 'Enviar para revisão'}
+                  </button>
+                )}
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {/* Lesson Version History Modal */}
+        <Dialog.Root
+          open={Boolean(versionsDialog)}
+          onOpenChange={(o) => !o && setVersionsDialog(null)}
+        >
+          <Dialog.Portal>
+            <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs" />
+            <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[85vh] w-[94vw] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <History className="h-5 w-5 text-slate-700" />
+                  <Dialog.Title className="text-base font-black text-slate-900">
+                    Histórico de versões publicadas
+                  </Dialog.Title>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setVersionsDialog(null)}
+                  aria-label="Fechar"
+                  className="rounded-xl p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <Dialog.Description className="mt-1 text-xs font-semibold text-slate-500">
+                Cada publicação gera uma versão imutável preservando o histórico de tentativas dos
+                estudantes.
+              </Dialog.Description>
+
+              {versionsDialog?.hasUnpublishedChanges && (
+                <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-amber-900">
+                  Há alterações em rascunho ainda não publicadas. Os estudantes continuam acessando
+                  a versão publicada atual até que você clique em Publicar novamente.
+                </div>
+              )}
+
+              <div className="mt-4 space-y-2.5">
+                {versionsDialog?.loading ? (
+                  <div className="space-y-2">
+                    <div className="h-16 animate-pulse rounded-2xl bg-slate-100" />
+                    <div className="h-16 animate-pulse rounded-2xl bg-slate-100" />
+                  </div>
+                ) : (versionsDialog?.versions.length ?? 0) === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-slate-200 py-8 text-center text-xs font-semibold text-slate-500">
+                    Esta lição ainda não possui nenhuma versão publicada.
+                  </div>
+                ) : (
+                  versionsDialog?.versions.map((v) => (
+                    <div
+                      key={v.id}
+                      className={`rounded-2xl border p-3.5 ${
+                        v.is_current
+                          ? 'border-[#58CC02] bg-[#58CC02]/5'
+                          : 'border-slate-200 bg-white'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="rounded-lg bg-slate-900 px-2 py-0.5 font-mono text-[11px] font-black text-white">
+                            v{v.version_number}
+                          </span>
+                          <span className="text-sm font-black text-slate-900">{v.title}</span>
+                        </div>
+                        {v.is_current && <Badge tone="brand">Ativa para alunos</Badge>}
+                      </div>
+                      <p className="mt-1.5 text-[11px] font-semibold text-slate-500">
+                        Publicada em{' '}
+                        {new Date(v.published_at).toLocaleString('pt-BR', {
+                          day: '2-digit',
+                          month: '2-digit',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}{' '}
+                        por {v.published_by_name} • {v.activity_count} atividade
+                        {v.activity_count === 1 ? '' : 's'} • {v.estimated_minutes} min
+                      </p>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="mt-5 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setVersionsDialog(null)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Fechar
+                </button>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+
+        {/* Safe Leave Unsaved Changes Modal (replaces window.confirm) */}
+        <Dialog.Root
+          open={Boolean(leavePendingAction)}
+          onOpenChange={(o) => !o && setLeavePendingAction(null)}
+        >
+          <Dialog.Portal>
+            <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs" />
+            <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[92vw] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+              <Dialog.Title className="text-base font-black text-slate-900">
+                Alterações ainda não sincronizadas
+              </Dialog.Title>
+              <Dialog.Description className="mt-2 text-xs font-semibold text-slate-600">
+                Não foi possível sincronizar suas últimas alterações com o servidor agora. Elas
+                continuam protegidas localmente neste navegador para recuperação automática.
+              </Dialog.Description>
+              <div className="mt-5 flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLeavePendingAction(null)}
+                  className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Continuar editando
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const action = leavePendingAction;
+                    const ok = await flushSave();
+                    if (ok && action) {
+                      setLeavePendingAction(null);
+                      action();
+                    }
+                  }}
+                  className="rounded-xl bg-[#58CC02] px-3.5 py-2 text-xs font-extrabold text-white hover:bg-[#4cb402] cursor-pointer"
+                >
+                  Tentar salvar e sair
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const action = leavePendingAction;
+                    setLeavePendingAction(null);
+                    action?.();
+                  }}
+                  className="rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-amber-700 cursor-pointer"
+                >
+                  Sair mesmo assim
                 </button>
               </div>
             </Dialog.Content>
@@ -1422,6 +1747,7 @@ export function ContentBuilderPage() {
           }}
           onDelete={(kind, id, title) => void handleRequestDelete(kind, id, title)}
           onReorder={handleReorder}
+          onPublishModule={canPublish ? (mod) => setPublishModuleDialog(mod) : undefined}
         />
       )}
 
@@ -1443,6 +1769,95 @@ export function ContentBuilderPage() {
           onNotify={(msg) => showToast(msg)}
         />
       )}
+
+      {/* Module Publish Summary Modal */}
+      <Dialog.Root
+        open={Boolean(publishModuleDialog)}
+        onOpenChange={(o) => !o && !publishingModule && setPublishModuleDialog(null)}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[85vh] w-[94vw] max-w-lg -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-2">
+              <Dialog.Title className="text-base font-black text-slate-900">
+                Publicar módulo: {publishModuleDialog?.title}
+              </Dialog.Title>
+              <button
+                type="button"
+                disabled={publishingModule}
+                onClick={() => setPublishModuleDialog(null)}
+                aria-label="Fechar"
+                className="rounded-xl p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <Dialog.Description className="mt-1 text-xs font-semibold text-slate-500">
+              Confira o resumo antes de publicar. Lições sem atividades serão mantidas em rascunho e
+              não serão publicadas silenciosamente.
+            </Dialog.Description>
+
+            {publishModuleDialog && (
+              <div className="mt-4 space-y-2">
+                {publishModuleDialog.lessons.map((ls, idx) => {
+                  const ready = ls.activity_count > 0;
+                  return (
+                    <div
+                      key={ls.id}
+                      className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200 px-3 py-2.5 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-bold text-slate-900">
+                          <span className="mr-1.5 font-mono text-[11px] text-slate-400">
+                            {String(idx + 1).padStart(3, '0')}
+                          </span>
+                          {ls.title}
+                        </p>
+                        <p className="text-[11px] font-semibold text-slate-500">
+                          {ls.activity_count} atividade{ls.activity_count === 1 ? '' : 's'} •{' '}
+                          {ls.has_content ? 'com conteúdo' : 'sem texto teórico'}
+                        </p>
+                      </div>
+                      {ready ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                          <CheckCircle2 className="h-3.5 w-3.5" /> Pronta
+                        </span>
+                      ) : (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-700">
+                          <AlertCircle className="h-3.5 w-3.5" /> Sem atividades
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={publishingModule}
+                onClick={() => setPublishModuleDialog(null)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={
+                  publishingModule ||
+                  !publishModuleDialog?.lessons.some((l) => l.activity_count > 0)
+                }
+                onClick={() => void handleConfirmPublishModule()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#58CC02] px-4 py-2 text-xs font-extrabold text-white hover:bg-[#4cb402] disabled:opacity-50 cursor-pointer"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {publishingModule ? 'Publicando...' : 'Confirmar publicação'}
+              </button>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
 
       {/* Rename Modal */}
       <Dialog.Root open={Boolean(renameDialog)} onOpenChange={(o) => !o && setRenameDialog(null)}>
@@ -1546,7 +1961,9 @@ export function ContentBuilderPage() {
             <Dialog.Description className="mt-2 text-sm text-slate-600">
               {deleteDialog?.kind === 'unit'
                 ? `A unidade "${deleteDialog.title}" será removida e seus módulos passarão a ficar diretamente na disciplina (nenhum módulo ou lição será perdido).`
-                : `Tem certeza que deseja excluir "${deleteDialog?.title}"? Esta ação não pode ser desfeita.`}
+                : deleteDialog?.kind === 'module'
+                  ? `Tem certeza que deseja excluir o módulo "${deleteDialog.title}" e todas as suas lições e atividades? Para preservar o histórico dos estudantes sem remover o conteúdo, considere arquivar as lições ou a disciplina.`
+                  : `Tem certeza que deseja excluir "${deleteDialog?.title}"? Esta ação não pode ser desfeita.`}
             </Dialog.Description>
             {deleteDialog?.trailRefs && deleteDialog.trailRefs.length > 0 && (
               <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-semibold text-amber-800">
