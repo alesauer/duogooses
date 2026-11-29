@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from flask import jsonify, request
@@ -138,6 +138,7 @@ class LessonUpdate(BaseModel):
     learning_objectives: list[str] | None = Field(default=None, max_length=20)
     prerequisite_ids: list[str] | None = Field(default=None, max_length=30)
     competency_ids: list[str] | None = Field(default=None, max_length=30)
+    expected_updated_at: datetime | None = None
 
 
 class ActivityUpdate(BaseModel):
@@ -1063,6 +1064,25 @@ def builder_manage_lesson(lesson_id: str):
         return jsonify({"message": "Lição removida."}), 200
 
     payload = LessonUpdate.model_validate(request.get_json(silent=True) or {})
+    if payload.expected_updated_at is not None and lesson.updated_at is not None:
+        exp = (
+            payload.expected_updated_at.replace(tzinfo=UTC)
+            if payload.expected_updated_at.tzinfo is None
+            else payload.expected_updated_at.astimezone(UTC)
+        )
+        cur = (
+            lesson.updated_at.replace(tzinfo=UTC)
+            if lesson.updated_at.tzinfo is None
+            else lesson.updated_at.astimezone(UTC)
+        )
+        if cur > exp + timedelta(milliseconds=500):
+            raise AppError(
+                "VERSION_CONFLICT",
+                "Esta lição foi modificada por outro usuário ou em outra aba. "
+                "Recarregue para revisar as alterações antes de salvar.",
+                409,
+                details={"server_updated_at": isoformat_utc(lesson.updated_at)},
+            )
     if payload.title is not None:
         lesson.title = payload.title.strip()
     if payload.summary is not None:

@@ -12,12 +12,16 @@ import {
   Layers,
   List,
   Loader2,
+  Maximize2,
+  Minimize2,
   MoreHorizontal,
+  RefreshCw,
   Route,
   Save,
   Send,
   Settings,
   SlidersHorizontal,
+  WifiOff,
   X,
 } from 'lucide-react';
 
@@ -29,7 +33,13 @@ import { ActivityFormModal } from './ActivityFormModal';
 import { CatalogModal } from './CatalogModal';
 import { CourseDetailView, type CourseTab } from './CourseDetailView';
 import { CoursesCatalogView } from './CoursesCatalogView';
-import { LessonEditorPane, type LessonDraft } from './LessonEditorPane';
+import {
+  clearLocalLessonDraft,
+  loadLocalLessonDraft,
+  saveLocalLessonDraft,
+  type LocalLessonDraftRecord,
+} from './draftRecoveryStore';
+import { LessonEditorPane, type EditorWidthMode, type LessonDraft } from './LessonEditorPane';
 import { PropertiesPanel } from './PropertiesPanel';
 import { SubjectManagerView } from './SubjectManagerView';
 import { SubjectTrailsInfoView } from './SubjectTrailsInfoView';
@@ -147,6 +157,8 @@ export function ContentBuilderPage() {
   const [draft, setDraft] = useState<LessonDraft | null>(null);
   const [dirty, setDirty] = useState(false);
   const [activeTab, setActiveTab] = useState<LessonTab>('content');
+  const [editorMode, setEditorMode] = useState<EditorWidthMode>('comfortable');
+  const [recoveredDraft, setRecoveredDraft] = useState<LocalLessonDraftRecord | null>(null);
   const [lessonLoading, setLessonLoading] = useState(false);
 
   // Drawers & Modals (side panels closed by default for focused workspace!)
@@ -254,15 +266,20 @@ export function ContentBuilderPage() {
     }
   }, [selectedSubjectId, loadTree]);
 
-  // Load full lesson detail when in lesson view
+  // Load full lesson detail when in lesson view + check IndexedDB for unsynced recovery draft
   const loadLesson = useCallback(
     async (lessonId: string) => {
       setLessonLoading(true);
+      setRecoveredDraft(null);
       try {
         const detail = await api.builderGetLesson(lessonId);
         setActiveLesson(detail);
         setDraft(toDraft(detail));
         setDirty(false);
+        const local = await loadLocalLessonDraft(lessonId);
+        if (local) {
+          setRecoveredDraft(local);
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Erro ao carregar lição.', 'error');
       } finally {
@@ -278,13 +295,14 @@ export function ContentBuilderPage() {
     } else {
       setActiveLesson(null);
       setDraft(null);
+      setRecoveredDraft(null);
       setDirty(false);
     }
   }, [viewParam, selectedLessonId, loadLesson]);
 
-  // Autosave for active lesson
+  // Autosave with optimistic concurrency (expected_updated_at) + IndexedDB cleanup on server ACK
   const handlePersistLesson = useCallback(
-    async (currentDraft: LessonDraft | null) => {
+    async (currentDraft: LessonDraft | null, options?: { force?: boolean }) => {
       if (!currentDraft || !activeLesson) return;
       const updated = await api.builderUpdateLesson(activeLesson.id, {
         title: currentDraft.title,
@@ -299,7 +317,10 @@ export function ContentBuilderPage() {
         learning_objectives: currentDraft.learning_objectives,
         prerequisite_ids: currentDraft.prerequisite_ids,
         competency_ids: currentDraft.competency_ids,
+        ...(options?.force ? {} : { expected_updated_at: activeLesson.updated_at }),
       });
+      await clearLocalLessonDraft(activeLesson.id);
+      setRecoveredDraft(null);
       setDirty(false);
       setActiveLesson((prev) => (prev ? { ...prev, ...updated } : prev));
       if (selectedSubjectId) {
@@ -309,17 +330,52 @@ export function ContentBuilderPage() {
     [activeLesson, selectedSubjectId, loadTree],
   );
 
-  const { status: saveStatus, flush: flushSave } = useAutosave<LessonDraft | null>({
+  const {
+    status: saveStatus,
+    lastSavedAt,
+    errorMsg: saveErrorMsg,
+    flush: flushSave,
+    setStatus: setSaveStatus,
+  } = useAutosave<LessonDraft | null>({
     value: draft,
     dirty,
     delayMs: 1200,
     onSave: handlePersistLesson,
   });
 
-  const handleDraftChange = useCallback((patch: Partial<LessonDraft>) => {
-    setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
-    setDirty(true);
-  }, []);
+  const handleDraftChange = useCallback(
+    (patch: Partial<LessonDraft>) => {
+      setDraft((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev, ...patch };
+        if (activeLesson) {
+          void saveLocalLessonDraft(activeLesson.id, next, activeLesson.updated_at);
+        }
+        return next;
+      });
+      setDirty(true);
+    },
+    [activeLesson],
+  );
+
+  const safeLeaveLesson = useCallback(
+    async (next: () => void) => {
+      if (!dirty) {
+        next();
+        return;
+      }
+      const ok = await flushSave();
+      if (ok) {
+        next();
+        return;
+      }
+      const proceed = window.confirm(
+        'Há alterações que ainda não foram sincronizadas com o servidor (mantidas localmente). Deseja sair mesmo assim?',
+      );
+      if (proceed) next();
+    },
+    [dirty, flushSave],
+  );
 
   // Ctrl/Cmd + S shortcut
   useEffect(() => {
@@ -663,117 +719,195 @@ export function ContentBuilderPage() {
     const lessonStatus = STATUS_BADGE[activeLesson?.status ?? 'draft'] ?? STATUS_BADGE.draft;
     return (
       <div className="box-border flex h-[calc(100dvh-57px)] w-full max-w-none min-w-0 flex-1 flex-col overflow-hidden bg-[#F7F8F5]">
-        {/* Editor Header */}
+        {/* Editor Header (compact in focus mode) */}
         <header className="flex w-full shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5 sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
-            <button
-              type="button"
-              onClick={async () => {
-                await flushSave();
-                goToSubject(selectedSubjectId, 'manager');
-              }}
-              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Estrutura</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setLessonNavDrawerOpen(true)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
-              title="Trocar de lição"
-            >
-              <List className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Lições</span>
-            </button>
-
-            <div className="hidden h-5 w-px bg-slate-200 sm:block" />
-
-            <div className="min-w-0">
-              <nav
-                aria-label="Breadcrumb"
-                className="hidden items-center gap-1 text-[11px] font-semibold text-slate-400 md:flex"
+            {editorMode === 'focus' ? (
+              <button
+                type="button"
+                onClick={() => setEditorMode('comfortable')}
+                className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[#58CC02] bg-[#58CC02]/10 px-3 text-xs font-extrabold text-[#2E7200] hover:bg-[#58CC02]/20 cursor-pointer"
               >
+                <Minimize2 className="h-3.5 w-3.5" />
+                Sair do modo foco
+              </button>
+            ) : (
+              <>
                 <button
                   type="button"
-                  onClick={async () => {
-                    await flushSave();
-                    goToCatalog();
-                  }}
-                  className="hover:text-slate-700 cursor-pointer"
+                  onClick={() => void safeLeaveLesson(() => goToSubject(selectedSubjectId, 'manager'))}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
-                  Meu Studio
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Estrutura</span>
                 </button>
-                {activeCourse && (
-                  <>
-                    <ChevronRight className="h-3 w-3" />
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await flushSave();
-                        goToCourse(activeCourse.id, 'disciplines');
-                      }}
-                      className="max-w-[140px] truncate hover:text-slate-700 cursor-pointer"
-                    >
-                      {activeCourse.title}
-                    </button>
-                  </>
-                )}
-                {lessonBreadcrumb.map((part, idx) => (
-                  <span key={`${part}-${idx}`} className="inline-flex items-center gap-1">
-                    <ChevronRight className="h-3 w-3" />
-                    {idx === 0 ? (
+
+                <button
+                  type="button"
+                  onClick={() => setLessonNavDrawerOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  title="Trocar de lição"
+                >
+                  <List className="h-3.5 w-3.5" />
+                  <span className="hidden md:inline">Lições</span>
+                </button>
+
+                <div className="hidden h-5 w-px bg-slate-200 sm:block" />
+              </>
+            )}
+
+            <div className="min-w-0">
+              {editorMode !== 'focus' && (
+                <nav
+                  aria-label="Breadcrumb"
+                  className="hidden items-center gap-1 text-[11px] font-semibold text-slate-400 md:flex"
+                >
+                  <button
+                    type="button"
+                    onClick={() => void safeLeaveLesson(goToCatalog)}
+                    className="hover:text-slate-700 cursor-pointer"
+                  >
+                    Meu Studio
+                  </button>
+                  {activeCourse && (
+                    <>
+                      <ChevronRight className="h-3 w-3" />
                       <button
                         type="button"
-                        onClick={async () => {
-                          await flushSave();
-                          goToSubject(selectedSubjectId, 'manager');
-                        }}
+                        onClick={() =>
+                          void safeLeaveLesson(() => goToCourse(activeCourse.id, 'disciplines'))
+                        }
                         className="max-w-[140px] truncate hover:text-slate-700 cursor-pointer"
                       >
-                        {part}
+                        {activeCourse.title}
                       </button>
-                    ) : (
-                      <span className="max-w-[140px] truncate">{part}</span>
-                    )}
-                  </span>
-                ))}
-              </nav>
+                    </>
+                  )}
+                  {lessonBreadcrumb.map((part, idx) => (
+                    <span key={`${part}-${idx}`} className="inline-flex items-center gap-1">
+                      <ChevronRight className="h-3 w-3" />
+                      {idx === 0 ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void safeLeaveLesson(() => goToSubject(selectedSubjectId, 'manager'))
+                          }
+                          className="max-w-[140px] truncate hover:text-slate-700 cursor-pointer"
+                        >
+                          {part}
+                        </button>
+                      ) : (
+                        <span className="max-w-[140px] truncate">{part}</span>
+                      )}
+                    </span>
+                  ))}
+                </nav>
+              )}
               <h1 className="max-w-[200px] truncate text-sm font-black text-slate-900 sm:max-w-[340px]">
                 {draft?.title || activeLesson?.title || 'Carregando lição...'}
               </h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            {/* Editor width modes: Confortável / Ampla / Foco */}
+            <div
+              className="hidden items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5 xl:inline-flex"
+              role="group"
+              aria-label="Largura do editor"
+            >
+              {(
+                [
+                  { id: 'comfortable', label: 'Confortável' },
+                  { id: 'wide', label: 'Ampla' },
+                  { id: 'focus', label: 'Foco' },
+                ] as Array<{ id: EditorWidthMode; label: string }>
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => {
+                    setEditorMode(m.id);
+                    if (m.id === 'focus') setPropsDrawerOpen(false);
+                  }}
+                  className={`rounded-lg px-2 py-1 text-[11px] font-bold transition cursor-pointer ${
+                    editorMode === m.id
+                      ? 'bg-white text-slate-900 shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            {editorMode !== 'focus' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditorMode('focus');
+                  setPropsDrawerOpen(false);
+                }}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 xl:hidden cursor-pointer"
+                title="Modo foco"
+                aria-label="Ativar modo foco"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+
             <Badge tone={lessonStatus.tone}>{lessonStatus.label}</Badge>
 
+            {/* Permanent live autosave indicator */}
             <span
-              className="hidden items-center gap-1 text-xs font-semibold text-slate-500 md:inline-flex"
+              className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500"
               aria-live="polite"
             >
               {saveStatus === 'saving' && (
                 <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Salvando...
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-500" />
+                  <span className="hidden sm:inline">Salvando...</span>
                 </>
               )}
-              {saveStatus === 'saved' && !dirty && (
+              {saveStatus === 'saved' && !dirty && lastSavedAt && (
                 <>
-                  <Check className="h-3.5 w-3.5 text-emerald-600" /> Salvo
+                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  <span className="hidden md:inline">
+                    Salvo às{' '}
+                    {lastSavedAt.toLocaleTimeString('pt-BR', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
                 </>
               )}
-              {dirty && saveStatus !== 'saving' && (
-                <span className="text-amber-600">Alterações pendentes</span>
+              {saveStatus === 'reconnecting' && (
+                <span className="inline-flex items-center gap-1 text-amber-700">
+                  <WifiOff className="h-3.5 w-3.5" />
+                  <span className="hidden md:inline">Reconectando...</span>
+                </span>
+              )}
+              {saveStatus === 'conflict' && (
+                <span className="inline-flex items-center gap-1 text-rose-600">
+                  <AlertCircle className="h-3.5 w-3.5" />
+                  <span className="hidden md:inline">Conflito de versão</span>
+                </span>
+              )}
+              {dirty && !['saving', 'reconnecting', 'conflict', 'error'].includes(saveStatus) && (
+                <span className="hidden text-amber-600 md:inline">Alterações não salvas</span>
               )}
               {saveStatus === 'error' && (
-                <span className="inline-flex items-center gap-1 text-rose-600">
-                  <AlertCircle className="h-3.5 w-3.5" /> Erro ao salvar
-                </span>
+                <button
+                  type="button"
+                  onClick={() => void flushSave()}
+                  className="inline-flex items-center gap-1 text-rose-600 hover:underline cursor-pointer"
+                >
+                  <AlertCircle className="h-3.5 w-3.5" />
+                  <span className="hidden md:inline">Erro ao salvar (tentar)</span>
+                </button>
               )}
             </span>
 
-            {activeLesson && (
+            {activeLesson && editorMode !== 'focus' && (
               <button
                 type="button"
                 onClick={() => navigate(`/lesson/${activeLesson.id}?preview=1`)}
@@ -795,30 +929,107 @@ export function ContentBuilderPage() {
               <span className="hidden sm:inline">Salvar</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => void handlePublish('lesson')}
-              className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[#58CC02] px-3.5 text-xs font-extrabold text-white shadow-xs hover:bg-[#4cb402] cursor-pointer"
-            >
-              <Send className="h-3.5 w-3.5" />
-              <span>{canPublish ? 'Publicar' : 'Enviar'}</span>
-            </button>
+            {editorMode !== 'focus' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handlePublish('lesson')}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[#58CC02] px-3.5 text-xs font-extrabold text-white shadow-xs hover:bg-[#4cb402] cursor-pointer"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>{canPublish ? 'Publicar' : 'Enviar'}</span>
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setPropsDrawerOpen((v) => !v)}
-              aria-label="Propriedades da lição"
-              title="Propriedades da lição"
-              className={`rounded-xl border p-2 cursor-pointer ${
-                propsDrawerOpen
-                  ? 'border-[#58CC02] bg-[#58CC02]/10 text-[#2E7200]'
-                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              <SlidersHorizontal className="h-4 w-4" />
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setPropsDrawerOpen((v) => !v)}
+                  aria-label="Propriedades da lição"
+                  title="Propriedades da lição"
+                  className={`rounded-xl border p-2 cursor-pointer ${
+                    propsDrawerOpen
+                      ? 'border-[#58CC02] bg-[#58CC02]/10 text-[#2E7200]'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <SlidersHorizontal className="h-4 w-4" />
+                </button>
+              </>
+            )}
           </div>
         </header>
+
+        {/* Conflict & Recovery Banners */}
+        {saveStatus === 'conflict' && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-bold text-rose-800 sm:px-6"
+          >
+            <span className="inline-flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              {saveErrorMsg ||
+                'Conflito de versão: outra alteração mais recente foi detectada no servidor.'}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSaveStatus('idle');
+                  if (activeLesson) void loadLesson(activeLesson.id);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-3 py-1 text-xs font-extrabold text-rose-700 hover:bg-rose-100 cursor-pointer"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Recarregar versão do servidor
+              </button>
+              <button
+                type="button"
+                onClick={() => void flushSave({ force: true })}
+                className="rounded-lg bg-rose-600 px-3 py-1 text-xs font-extrabold text-white hover:bg-rose-700 cursor-pointer"
+              >
+                Sobrescrever com minha versão
+              </button>
+            </div>
+          </div>
+        )}
+
+        {recoveredDraft && saveStatus !== 'conflict' && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-bold text-amber-900 sm:px-6"
+          >
+            <span>
+              Encontramos alterações locais não sincronizadas de{' '}
+              {new Date(recoveredDraft.savedLocallyAt).toLocaleTimeString('pt-BR', {
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
+              .
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft(recoveredDraft.draft);
+                  setDirty(true);
+                  setRecoveredDraft(null);
+                  showToast('Rascunho local restaurado. Sincronizando...');
+                }}
+                className="rounded-lg bg-amber-600 px-3 py-1 text-xs font-extrabold text-white hover:bg-amber-700 cursor-pointer"
+              >
+                Restaurar rascunho
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeLesson) void clearLocalLessonDraft(activeLesson.id);
+                  setRecoveredDraft(null);
+                }}
+                className="rounded-lg border border-amber-300 bg-white px-3 py-1 text-xs font-bold text-amber-800 hover:bg-amber-100 cursor-pointer"
+              >
+                Descartar
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Focused Editor Canvas */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -834,6 +1045,7 @@ export function ContentBuilderPage() {
                 lesson={activeLesson}
                 draft={draft}
                 tab={activeTab}
+                editorMode={editorMode}
                 breadcrumb={lessonBreadcrumb}
                 aiLoading={aiLoading}
                 onTabChange={setActiveTab}

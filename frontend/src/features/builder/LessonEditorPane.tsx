@@ -23,12 +23,16 @@ import {
   Eye,
   FileText,
   GripVertical,
+  History,
   ListChecks,
+  Monitor,
   Pencil,
   Plus,
   Settings,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
+  Tablet,
   Trash2,
 } from 'lucide-react';
 import type { AuthorActivity, Competency, DifficultyLevel } from '@/api/types';
@@ -44,6 +48,8 @@ import type {
   StudioLessonDetail,
   StudioSubjectTree,
 } from './studioTypes';
+
+export type EditorWidthMode = 'comfortable' | 'wide' | 'focus';
 
 export interface LessonDraft {
   title: string;
@@ -65,6 +71,7 @@ interface LessonEditorPaneProps {
   lesson: StudioLessonDetail;
   draft: LessonDraft;
   tab: LessonTab;
+  editorMode?: EditorWidthMode;
   breadcrumb: string[];
   aiLoading: boolean;
   onTabChange: (tab: LessonTab) => void;
@@ -77,6 +84,7 @@ interface LessonEditorPaneProps {
   onAISuggest: () => void;
   onCreateCompetency: (payload: { code: string; name: string; bloom_level: string }) => Promise<void>;
   onOpenFullPreview: () => void;
+  onOpenVersions?: () => void;
 }
 
 const STATUS_LABEL: Record<string, { label: string; tone: 'neutral' | 'gold' | 'sky' | 'brand' | 'coral' }> = {
@@ -147,6 +155,7 @@ export function LessonEditorPane({
   lesson,
   draft,
   tab,
+  editorMode = 'comfortable',
   breadcrumb,
   aiLoading,
   onTabChange,
@@ -159,11 +168,13 @@ export function LessonEditorPane({
   onAISuggest,
   onCreateCompetency,
   onOpenFullPreview,
+  onOpenVersions,
 }: LessonEditorPaneProps) {
   const [newObjText, setNewObjText] = useState('');
   const [compCode, setCompCode] = useState('');
   const [compName, setCompName] = useState('');
   const [previewIdx, setPreviewIdx] = useState(0);
+  const [previewDevice, setPreviewDevice] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
   const otherLessons = useMemo(() => {
@@ -214,29 +225,49 @@ export function LessonEditorPane({
     { id: 'preview', label: 'Pré-visualização', icon: Eye },
   ];
 
+  const containerWidthClass =
+    editorMode === 'wide'
+      ? 'w-full max-w-none space-y-5 p-4 sm:p-6'
+      : editorMode === 'focus'
+        ? 'mx-auto w-full max-w-4xl space-y-4 px-4 py-6 sm:px-8'
+        : 'mx-auto w-full max-w-4xl space-y-5 p-4 sm:p-6';
+
   return (
-    <div className="mx-auto w-full max-w-6xl space-y-5 p-4 sm:p-6">
+    <div className={containerWidthClass}>
       {/* Top Lesson Header */}
       <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1 text-xs font-semibold text-slate-500">
-            {breadcrumb.map((part, idx) => (
-              <span key={`${part}-${idx}`} className="inline-flex items-center gap-1">
-                {idx > 0 && <ChevronRight className="h-3.5 w-3.5 text-slate-300" />}
-                <span className={idx === breadcrumb.length - 1 ? 'font-extrabold text-slate-800' : ''}>
-                  {part}
+        {editorMode !== 'focus' && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <nav
+              aria-label="Breadcrumb"
+              className="flex flex-wrap items-center gap-1 text-xs font-semibold text-slate-500"
+            >
+              {breadcrumb.map((part, idx) => (
+                <span key={`${part}-${idx}`} className="inline-flex items-center gap-1">
+                  {idx > 0 && <ChevronRight className="h-3.5 w-3.5 text-slate-300" />}
+                  <span className={idx === breadcrumb.length - 1 ? 'font-extrabold text-slate-800' : ''}>
+                    {part}
+                  </span>
                 </span>
-              </span>
-            ))}
-          </nav>
-          <div className="flex items-center gap-2">
-            <Badge tone={sb.tone}>{sb.label}</Badge>
-            <Badge tone="neutral">v{lesson.version_number}</Badge>
-            {lesson.has_unpublished_changes && (
-              <Badge tone="gold">Alterações pendentes</Badge>
-            )}
+              ))}
+            </nav>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone={sb.tone}>{sb.label}</Badge>
+              <button
+                type="button"
+                onClick={onOpenVersions}
+                disabled={!onOpenVersions}
+                className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-black text-slate-700 hover:bg-slate-200 disabled:cursor-default cursor-pointer"
+                title="Ver histórico de versões publicadas"
+              >
+                <History className="h-3 w-3" /> v{lesson.version_number}
+              </button>
+              {lesson.has_unpublished_changes && (
+                <Badge tone="gold">Alterações pendentes</Badge>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         <input
           type="text"
@@ -638,77 +669,119 @@ export function LessonEditorPane({
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3">
             <p className="text-xs font-bold text-slate-600">
-              Pré-visualização fiel da experiência do aluno (sem expor gabaritos).
+              Pré-visualização fiel da experiência do aluno (sem conceder XP ou alterar progresso).
             </p>
-            <Button variant="outline" size="sm" onClick={onOpenFullPreview}>
-              <ExternalLink className="h-3.5 w-3.5" /> Abrir em tela cheia
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5"
+                role="group"
+                aria-label="Dispositivo da pré-visualização"
+              >
+                {(
+                  [
+                    { id: 'desktop', label: 'Desktop', icon: Monitor },
+                    { id: 'tablet', label: 'Tablet', icon: Tablet },
+                    { id: 'mobile', label: 'Celular', icon: Smartphone },
+                  ] as const
+                ).map((d) => {
+                  const Icon = d.icon;
+                  return (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => setPreviewDevice(d.id)}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                        previewDevice === d.id
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">{d.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <Button variant="outline" size="sm" onClick={onOpenFullPreview}>
+                <ExternalLink className="h-3.5 w-3.5" /> Abrir em tela cheia
+              </Button>
+            </div>
           </div>
 
-          <Card className="space-y-4 p-6 shadow-xs">
-            <div className="flex items-center gap-2">
-              <Badge tone="sky">
-                <BookOpen className="h-3.5 w-3.5" /> Material da lição
-              </Badge>
-              <Badge tone="neutral">{draft.estimated_minutes} min</Badge>
-              <Badge tone="neutral">{draft.difficulty}</Badge>
-            </div>
-            <h2 className="text-xl font-black text-slate-900">{draft.title}</h2>
-            {draft.objective && (
-              <p className="rounded-2xl bg-[#58CC02]/10 px-4 py-3 text-sm font-bold text-[#2E7200]">
-                Objetivo: {draft.objective}
-              </p>
-            )}
-            <MathText
-              text={draft.content_html}
-              asHtml
-              className="prose prose-slate max-w-none text-sm font-medium leading-relaxed text-slate-800"
-            />
-          </Card>
-
-          {lesson.activities.length > 0 && (
-            <Card className="space-y-3 p-4 shadow-xs">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                <p className="text-xs font-black uppercase text-slate-500">
-                  Simulação de atividade ({Math.min(previewIdx + 1, lesson.activities.length)} de{' '}
-                  {lesson.activities.length})
-                </p>
-                <div className="flex gap-1.5">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={previewIdx <= 0}
-                    onClick={() => setPreviewIdx((i) => Math.max(0, i - 1))}
-                  >
-                    Anterior
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={previewIdx >= lesson.activities.length - 1}
-                    onClick={() =>
-                      setPreviewIdx((i) => Math.min(lesson.activities.length - 1, i + 1))
-                    }
-                  >
-                    Próxima
-                  </Button>
-                </div>
+          <div
+            className={`mx-auto space-y-4 transition-all ${
+              previewDevice === 'mobile'
+                ? 'max-w-[390px] rounded-3xl border-4 border-slate-800/80 bg-slate-50 p-3 shadow-lg'
+                : previewDevice === 'tablet'
+                  ? 'max-w-[768px] rounded-3xl border-2 border-slate-300 bg-slate-50 p-4 shadow-sm'
+                  : 'w-full'
+            }`}
+          >
+            <Card className="space-y-4 p-6 shadow-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone="sky">
+                  <BookOpen className="h-3.5 w-3.5" /> Material da lição
+                </Badge>
+                <Badge tone="neutral">{draft.estimated_minutes} min</Badge>
+                <Badge tone="neutral">{draft.difficulty}</Badge>
               </div>
-              <ExerciseShell
-                activity={{
-                  ...lesson.activities[Math.min(previewIdx, lesson.activities.length - 1)],
-                  activity_version_id: null,
-                }}
-                submitting={false}
-                result={null}
-                previewMode
-                onSubmit={() => {}}
-                onNext={() =>
-                  setPreviewIdx((i) => Math.min(lesson.activities.length - 1, i + 1))
-                }
+              <h2 className="text-xl font-black text-slate-900">{draft.title}</h2>
+              {draft.objective && (
+                <p className="rounded-2xl bg-[#58CC02]/10 px-4 py-3 text-sm font-bold text-[#2E7200]">
+                  Objetivo: {draft.objective}
+                </p>
+              )}
+              <MathText
+                text={draft.content_html}
+                asHtml
+                className="prose prose-slate max-w-none text-sm font-medium leading-relaxed text-slate-800"
               />
             </Card>
-          )}
+
+            {lesson.activities.length > 0 && (
+              <Card className="space-y-3 p-4 shadow-xs">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                  <p className="text-xs font-black uppercase text-slate-500">
+                    Simulação de atividade ({Math.min(previewIdx + 1, lesson.activities.length)} de{' '}
+                    {lesson.activities.length})
+                  </p>
+                  <div className="flex gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={previewIdx <= 0}
+                      onClick={() => setPreviewIdx((i) => Math.max(0, i - 1))}
+                    >
+                      Anterior
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={previewIdx >= lesson.activities.length - 1}
+                      onClick={() =>
+                        setPreviewIdx((i) => Math.min(lesson.activities.length - 1, i + 1))
+                      }
+                    >
+                      Próxima
+                    </Button>
+                  </div>
+                </div>
+                <ExerciseShell
+                  activity={{
+                    ...lesson.activities[Math.min(previewIdx, lesson.activities.length - 1)],
+                    activity_version_id: null,
+                  }}
+                  submitting={false}
+                  result={null}
+                  previewMode
+                  onSubmit={() => {}}
+                  onNext={() =>
+                    setPreviewIdx((i) => Math.min(lesson.activities.length - 1, i + 1))
+                  }
+                />
+              </Card>
+            )}
+          </div>
         </div>
       )}
     </div>

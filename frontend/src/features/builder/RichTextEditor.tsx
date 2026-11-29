@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { EditorContent, useEditor } from '@tiptap/react';
 import Image from '@tiptap/extension-image';
 import Link from '@tiptap/extension-link';
@@ -8,9 +10,14 @@ import TableCell from '@tiptap/extension-table-cell';
 import TableHeader from '@tiptap/extension-table-header';
 import TableRow from '@tiptap/extension-table-row';
 import StarterKit from '@tiptap/starter-kit';
+import katex from 'katex';
 import {
+  ArrowDown,
+  ArrowUp,
   Bold,
   Code2,
+  Columns3,
+  Copy,
   FileDown,
   Heading2,
   Heading3,
@@ -23,10 +30,17 @@ import {
   Minus,
   Plus,
   Quote,
+  Redo2,
+  Rows3,
   Sigma,
   Table2,
+  Trash2,
+  Undo2,
   Video,
+  X,
 } from 'lucide-react';
+import { Button } from '@/components/ui/Button';
+import { Input } from '@/components/ui/Input';
 
 interface RichTextEditorProps {
   value: string;
@@ -34,8 +48,55 @@ interface RichTextEditorProps {
   placeholder?: string;
 }
 
+type BlockDialogKind =
+  | null
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'material'
+  | 'link'
+  | 'formula'
+  | 'code';
+
+const CODE_LANGUAGES = [
+  { value: 'python', label: 'Python' },
+  { value: 'javascript', label: 'JavaScript' },
+  { value: 'typescript', label: 'TypeScript' },
+  { value: 'sql', label: 'SQL' },
+  { value: 'java', label: 'Java' },
+  { value: 'c', label: 'C / C++' },
+  { value: 'html', label: 'HTML' },
+  { value: 'css', label: 'CSS' },
+  { value: 'bash', label: 'Shell / Bash' },
+  { value: 'json', label: 'JSON' },
+  { value: 'plaintext', label: 'Texto simples' },
+];
+
+function escapeHtmlAttr(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isSafeHttpUrl(url: string): boolean {
+  return /^https?:\/\/.+/i.test(url.trim());
+}
+
 export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorProps) {
-  const [showInsert, setShowInsert] = useState(false);
+  const [dialogKind, setDialogKind] = useState<BlockDialogKind>(null);
+  const [formUrl, setFormUrl] = useState('');
+  const [formTitle, setFormTitle] = useState('');
+  const [formAlt, setFormAlt] = useState('');
+  const [formCaption, setFormCaption] = useState('');
+  const [formImageSize, setFormImageSize] = useState<'sm' | 'md' | 'lg' | 'full'>('lg');
+  const [formFormula, setFormFormula] = useState('f(x) = x^2');
+  const [formFormulaDisplay, setFormFormulaDisplay] = useState<'block' | 'inline'>('block');
+  const [formCodeLang, setFormCodeLang] = useState('python');
+  const [formCodeBody, setFormCodeBody] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
 
   const editor = useEditor({
     extensions: [
@@ -43,7 +104,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
       Placeholder.configure({
         placeholder:
           placeholder ||
-          'Escreva em blocos como no Notion... Use $x^2$ para fórmulas KaTeX ou clique em "+ Bloco".',
+          'Escreva em blocos... Use $x^2$ para fórmulas KaTeX ou clique em "+ Bloco".',
       }),
       Image.configure({ inline: false, allowBase64: false }),
       Link.configure({ openOnClick: false, autolink: true }),
@@ -59,7 +120,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
     editorProps: {
       attributes: {
         class:
-          'min-h-[260px] px-5 py-4 text-sm font-medium leading-relaxed text-slate-800 focus:outline-none prose prose-slate max-w-none',
+          'min-h-[300px] px-5 py-4 text-sm font-medium leading-relaxed text-slate-800 focus:outline-none prose prose-slate max-w-none',
       },
     },
   });
@@ -70,96 +131,253 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
     }
   }, [value, editor]);
 
+  const formulaPreview = useMemo(() => {
+    if (dialogKind !== 'formula' || !formFormula.trim()) {
+      return { html: '', error: null as string | null };
+    }
+    try {
+      const html = katex.renderToString(formFormula.trim(), {
+        displayMode: formFormulaDisplay === 'block',
+        throwOnError: true,
+      });
+      return { html, error: null as string | null };
+    } catch (err) {
+      return {
+        html: '',
+        error: err instanceof Error ? err.message : 'Sintaxe LaTeX inválida.',
+      };
+    }
+  }, [dialogKind, formFormula, formFormulaDisplay]);
+
   if (!editor) return null;
 
-  const insertImage = () => {
-    const url = window.prompt('URL da imagem (https://...):');
-    if (!url?.trim()) return;
-    const alt = window.prompt('Texto alternativo (acessibilidade):', '') || '';
-    editor.chain().focus().setImage({ src: url.trim(), alt }).run();
-    setShowInsert(false);
+  const openDialog = (kind: BlockDialogKind) => {
+    setFormError(null);
+    setFormUrl('');
+    setFormTitle('');
+    setFormAlt('');
+    setFormCaption('');
+    setFormImageSize('lg');
+    setFormFormula('f(x) = \\int_a^b g(t)\\,dt');
+    setFormFormulaDisplay('block');
+    setFormCodeLang('python');
+    setFormCodeBody('');
+    setDialogKind(kind);
   };
 
-  const insertLink = () => {
-    const url = window.prompt('URL do link ou material complementar (https://...):');
-    if (!url?.trim()) return;
-    const label = window.prompt('Texto do link:', url.trim()) || url.trim();
-    editor
-      .chain()
-      .focus()
-      .insertContent(`<a href="${url.trim()}" target="_blank" rel="noopener noreferrer">${label}</a> `)
-      .run();
-    setShowInsert(false);
+  const closeDialog = () => {
+    setDialogKind(null);
+    setFormError(null);
+    requestAnimationFrame(() => editor.commands.focus());
   };
 
-  const insertVideo = () => {
-    const url = window.prompt('URL do vídeo (YouTube, Vimeo ou MP4):');
-    if (!url?.trim()) return;
-    editor
-      .chain()
-      .focus()
-      .insertContent(
-        `<blockquote><p><strong>Vídeo recomendado:</strong> <a href="${url.trim()}" target="_blank" rel="noopener noreferrer">${url.trim()}</a></p></blockquote>`,
-      )
-      .run();
-    setShowInsert(false);
+  const submitDialog = () => {
+    setFormError(null);
+    if (dialogKind === 'image') {
+      if (!isSafeHttpUrl(formUrl)) {
+        setFormError('Informe uma URL válida iniciando com http:// ou https://.');
+        return;
+      }
+      const sizeWidth =
+        formImageSize === 'sm'
+          ? '320px'
+          : formImageSize === 'md'
+            ? '520px'
+            : formImageSize === 'lg'
+              ? '720px'
+              : '100%';
+      const safeSrc = escapeHtmlAttr(formUrl.trim());
+      const safeAlt = escapeHtmlAttr(formAlt.trim() || 'Ilustração da lição');
+      const captionHtml = formCaption.trim()
+        ? `<p><em>${escapeHtmlAttr(formCaption.trim())}</em></p>`
+        : '';
+      editor
+        .chain()
+        .focus()
+        .setImage({ src: formUrl.trim(), alt: formAlt.trim() || 'Ilustração da lição', title: sizeWidth })
+        .insertContent(captionHtml || `<p></p>`)
+        .run();
+      void safeSrc;
+      void safeAlt;
+      closeDialog();
+      return;
+    }
+
+    if (dialogKind === 'video') {
+      if (!isSafeHttpUrl(formUrl)) {
+        setFormError('Informe uma URL válida do vídeo (YouTube, Vimeo ou MP4).');
+        return;
+      }
+      const title = escapeHtmlAttr(formTitle.trim() || 'Vídeo complementar');
+      const url = escapeHtmlAttr(formUrl.trim());
+      const desc = formCaption.trim() ? `<br /><span>${escapeHtmlAttr(formCaption.trim())}</span>` : '';
+      editor
+        .chain()
+        .focus()
+        .insertContent(
+          `<blockquote><p><strong>Vídeo: ${title}</strong> — <a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>${desc}</p></blockquote><p></p>`,
+        )
+        .run();
+      closeDialog();
+      return;
+    }
+
+    if (dialogKind === 'audio') {
+      if (!isSafeHttpUrl(formUrl)) {
+        setFormError('Informe uma URL válida de áudio (http:// ou https://).');
+        return;
+      }
+      const title = escapeHtmlAttr(formTitle.trim() || 'Áudio complementar');
+      const url = escapeHtmlAttr(formUrl.trim());
+      editor
+        .chain()
+        .focus()
+        .insertContent(
+          `<blockquote><p><strong>Áudio: ${title}</strong> — <a href="${url}" target="_blank" rel="noopener noreferrer">${url}</a></p></blockquote><p></p>`,
+        )
+        .run();
+      closeDialog();
+      return;
+    }
+
+    if (dialogKind === 'material') {
+      if (!isSafeHttpUrl(formUrl)) {
+        setFormError('Informe uma URL válida para o material complementar.');
+        return;
+      }
+      const title = escapeHtmlAttr(formTitle.trim() || 'Material complementar (PDF)');
+      const url = escapeHtmlAttr(formUrl.trim());
+      editor
+        .chain()
+        .focus()
+        .insertContent(
+          `<blockquote><p><strong>Material complementar:</strong> <a href="${url}" target="_blank" rel="noopener noreferrer">${title}</a></p></blockquote><p></p>`,
+        )
+        .run();
+      closeDialog();
+      return;
+    }
+
+    if (dialogKind === 'link') {
+      if (!isSafeHttpUrl(formUrl)) {
+        setFormError('Informe uma URL válida iniciando com http:// ou https://.');
+        return;
+      }
+      const url = escapeHtmlAttr(formUrl.trim());
+      const label = escapeHtmlAttr(formTitle.trim() || formUrl.trim());
+      editor
+        .chain()
+        .focus()
+        .insertContent(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a> `)
+        .run();
+      closeDialog();
+      return;
+    }
+
+    if (dialogKind === 'formula') {
+      const expr = formFormula.trim();
+      if (!expr) {
+        setFormError('Digite uma expressão matemática em LaTeX.');
+        return;
+      }
+      if (formulaPreview.error) {
+        setFormError(`Corrija a sintaxe LaTeX: ${formulaPreview.error}`);
+        return;
+      }
+      const token = formFormulaDisplay === 'block' ? `<p>$$${expr}$$</p><p></p>` : ` $${expr}$ `;
+      editor.chain().focus().insertContent(token).run();
+      closeDialog();
+      return;
+    }
+
+    if (dialogKind === 'code') {
+      const safeCode = escapeHtmlAttr(formCodeBody || '// Escreva seu código aqui');
+      const lang = escapeHtmlAttr(formCodeLang);
+      editor
+        .chain()
+        .focus()
+        .insertContent(`<pre><code class="language-${lang}">${safeCode}</code></pre><p></p>`)
+        .run();
+      closeDialog();
+    }
   };
 
-  const insertFormula = () => {
-    const expr = window.prompt('Fórmula em LaTeX (ex.: \\\\int_a^b f(x)\\,dx):', 'f(x) = x^2');
-    if (!expr?.trim()) return;
-    editor.chain().focus().insertContent(` $$${expr.trim()}$$ `).run();
-    setShowInsert(false);
+  // Top-level ProseMirror block manipulation helpers
+  const getActiveTopBlock = () => {
+    const { state } = editor;
+    const { $from } = state.selection;
+    if ($from.depth < 1) return null;
+    const index = $from.index(0);
+    const node = state.doc.child(index);
+    const pos = $from.before(1);
+    return { index, node, pos, end: pos + node.nodeSize };
   };
 
-  const insertAudio = () => {
-    const url = window.prompt('URL do áudio (MP3, podcast, etc.):');
-    if (!url || !/^https?:\/\//i.test(url.trim())) return;
-    const title = window.prompt('Título do áudio:', 'Áudio complementar') || 'Áudio complementar';
-    editor
-      .chain()
-      .focus()
-      .insertContent(
-        `<blockquote><p><strong>🎧 ${title}:</strong> <a href="${url.trim()}" target="_blank" rel="noopener noreferrer">${url.trim()}</a></p></blockquote>`,
-      )
-      .run();
-    setShowInsert(false);
+  const duplicateCurrentBlock = () => {
+    const blk = getActiveTopBlock();
+    if (!blk) return;
+    const { state, view } = editor;
+    const copy = blk.node.type.create(blk.node.attrs, blk.node.content, blk.node.marks);
+    const tr = state.tr.insert(blk.end, copy);
+    view.dispatch(tr.scrollIntoView());
+    editor.commands.focus();
   };
 
-  const insertMaterial = () => {
-    const url = window.prompt('URL do material complementar (PDF, slides, artigo):');
-    if (!url || !/^https?:\/\//i.test(url.trim())) return;
-    const title =
-      window.prompt('Título do material:', 'Material complementar (PDF)') ||
-      'Material complementar';
-    editor
-      .chain()
-      .focus()
-      .insertContent(
-        `<blockquote><p><strong>📎 Material complementar:</strong> <a href="${url.trim()}" target="_blank" rel="noopener noreferrer">${title}</a></p></blockquote>`,
-      )
-      .run();
-    setShowInsert(false);
+  const moveCurrentBlock = (direction: -1 | 1) => {
+    const blk = getActiveTopBlock();
+    if (!blk) return;
+    const { state, view } = editor;
+    const targetIdx = blk.index + direction;
+    if (targetIdx < 0 || targetIdx >= state.doc.childCount) return;
+
+    const targetNode = state.doc.child(targetIdx);
+    const tr = state.tr;
+    if (direction === -1) {
+      const targetPos = blk.pos - targetNode.nodeSize;
+      tr.delete(blk.pos, blk.end);
+      tr.insert(targetPos, blk.node);
+    } else {
+      const targetEnd = blk.end + targetNode.nodeSize;
+      tr.insert(targetEnd, blk.node);
+      tr.delete(blk.pos, blk.end);
+    }
+    view.dispatch(tr.scrollIntoView());
+    editor.commands.focus();
+  };
+
+  const deleteCurrentBlock = () => {
+    const blk = getActiveTopBlock();
+    if (!blk) return;
+    const { state, view } = editor;
+    if (state.doc.childCount <= 1) {
+      editor.commands.clearContent(true);
+      editor.commands.focus();
+      return;
+    }
+    const tr = state.tr.delete(blk.pos, blk.end);
+    view.dispatch(tr.scrollIntoView());
+    editor.commands.focus();
   };
 
   const insertCallout = () => {
     editor
       .chain()
       .focus()
-      .insertContent('<blockquote><p><strong>Ponto-chave:</strong> Destaque aqui um conceito essencial.</p></blockquote>')
+      .insertContent(
+        '<blockquote><p><strong>Ponto-chave:</strong> Destaque aqui um conceito essencial.</p></blockquote><p></p>',
+      )
       .run();
-    setShowInsert(false);
   };
 
   const toolbar = [
     {
-      label: 'Negrito',
+      label: 'Negrito (Ctrl+B)',
       icon: Bold,
       active: editor.isActive('bold'),
       run: () => editor.chain().focus().toggleBold().run(),
     },
     {
-      label: 'Itálico',
+      label: 'Itálico (Ctrl+I)',
       icon: Italic,
       active: editor.isActive('italic'),
       run: () => editor.chain().focus().toggleItalic().run(),
@@ -202,9 +420,36 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
     },
   ];
 
+  const inTable = editor.isActive('table');
+
   return (
-    <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs focus-within:border-[#58CC02]">
-      <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 bg-slate-50/90 px-2.5 py-1.5">
+    <div className="relative rounded-2xl border border-slate-200 bg-white shadow-xs focus-within:border-[#58CC02]">
+      {/* Primary formatting & block toolbar */}
+      <div className="flex flex-wrap items-center gap-1 rounded-t-2xl border-b border-slate-200 bg-slate-50/90 px-2.5 py-1.5">
+        {/* Undo / Redo */}
+        <button
+          type="button"
+          onClick={() => editor.chain().focus().undo().run()}
+          disabled={!editor.can().undo()}
+          aria-label="Desfazer"
+          title="Desfazer (Ctrl+Z)"
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-200/70 disabled:opacity-35 cursor-pointer"
+        >
+          <Undo2 className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          onClick={() => editor.chain().focus().redo().run()}
+          disabled={!editor.can().redo()}
+          aria-label="Refazer"
+          title="Refazer (Ctrl+Shift+Z)"
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-200/70 disabled:opacity-35 cursor-pointer"
+        >
+          <Redo2 className="h-4 w-4" />
+        </button>
+
+        <div className="mx-1 h-5 w-px bg-slate-200" />
+
         {toolbar.map((t) => {
           const Icon = t.icon;
           return (
@@ -214,10 +459,11 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
               onClick={t.run}
               aria-label={t.label}
               title={t.label}
-              className={`flex h-8 w-8 items-center justify-center rounded-lg transition cursor-pointer ${t.active
+              className={`flex h-8 w-8 items-center justify-center rounded-lg transition cursor-pointer ${
+                t.active
                   ? 'bg-[#58CC02] text-white'
                   : 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
-                }`}
+              }`}
             >
               <Icon className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -226,95 +472,426 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
 
         <div className="mx-1 h-5 w-px bg-slate-200" />
 
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => setShowInsert((v) => !v)}
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-extrabold text-slate-700 hover:border-[#58CC02] hover:text-[#2E7200] cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" /> Bloco
-          </button>
+        {/* Portaled Radix DropdownMenu for "+ Bloco" — never clipped by overflow! */}
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild>
+            <button
+              type="button"
+              aria-label="Inserir bloco"
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-extrabold text-slate-700 hover:border-[#58CC02] hover:text-[#2E7200] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#58CC02] cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" /> Bloco
+            </button>
+          </DropdownMenu.Trigger>
 
-          {showInsert && (
-            <div className="absolute left-0 top-9 z-40 grid w-56 gap-0.5 rounded-2xl border border-slate-200 bg-white p-1.5 text-xs font-bold text-slate-700 shadow-lg">
-              <button
-                type="button"
-                onClick={insertCallout}
-                className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-slate-100 cursor-pointer"
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content
+              align="start"
+              sideOffset={6}
+              collisionPadding={12}
+              className="z-50 w-60 rounded-2xl border border-slate-200 bg-white p-1.5 text-xs font-bold text-slate-700 shadow-xl"
+            >
+              <DropdownMenu.Item
+                onSelect={insertCallout}
+                className="flex items-center gap-2 rounded-xl px-2.5 py-2 outline-none data-[highlighted]:bg-slate-100 cursor-pointer"
               >
                 <Quote className="h-3.5 w-3.5 text-amber-600" /> Destaque / Callout
-              </button>
-              <button
-                type="button"
-                onClick={insertImage}
-                className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-slate-100 cursor-pointer"
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => openDialog('image')}
+                className="flex items-center gap-2 rounded-xl px-2.5 py-2 outline-none data-[highlighted]:bg-slate-100 cursor-pointer"
               >
-                <ImagePlus className="h-3.5 w-3.5 text-emerald-600" /> Imagem (URL)
-              </button>
-              <button
-                type="button"
-                onClick={insertVideo}
-                className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-slate-100 cursor-pointer"
+                <ImagePlus className="h-3.5 w-3.5 text-emerald-600" /> Imagem (com legenda e alt)
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => openDialog('video')}
+                className="flex items-center gap-2 rounded-xl px-2.5 py-2 outline-none data-[highlighted]:bg-slate-100 cursor-pointer"
               >
                 <Video className="h-3.5 w-3.5 text-sky-600" /> Vídeo / Aula
-              </button>
-              <button
-                type="button"
-                onClick={insertAudio}
-                className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-slate-100 cursor-pointer"
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => openDialog('audio')}
+                className="flex items-center gap-2 rounded-xl px-2.5 py-2 outline-none data-[highlighted]:bg-slate-100 cursor-pointer"
               >
                 <Headphones className="h-3.5 w-3.5 text-indigo-600" /> Áudio / Podcast
-              </button>
-              <button
-                type="button"
-                onClick={insertMaterial}
-                className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-slate-100 cursor-pointer"
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => openDialog('material')}
+                className="flex items-center gap-2 rounded-xl px-2.5 py-2 outline-none data-[highlighted]:bg-slate-100 cursor-pointer"
               >
                 <FileDown className="h-3.5 w-3.5 text-teal-600" /> Material complementar
-              </button>
-              <button
-                type="button"
-                onClick={insertLink}
-                className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-slate-100 cursor-pointer"
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => openDialog('link')}
+                className="flex items-center gap-2 rounded-xl px-2.5 py-2 outline-none data-[highlighted]:bg-slate-100 cursor-pointer"
               >
-                <Link2 className="h-3.5 w-3.5 text-indigo-600" /> Link / Material
-              </button>
-              <button
-                type="button"
-                onClick={insertFormula}
-                className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-slate-100 cursor-pointer"
+                <Link2 className="h-3.5 w-3.5 text-indigo-600" /> Link externo
+              </DropdownMenu.Item>
+              <DropdownMenu.Separator className="my-1 h-px bg-slate-100" />
+              <DropdownMenu.Item
+                onSelect={() => openDialog('formula')}
+                className="flex items-center gap-2 rounded-xl px-2.5 py-2 outline-none data-[highlighted]:bg-slate-100 cursor-pointer"
               >
-                <Sigma className="h-3.5 w-3.5 text-violet-600" /> Fórmula KaTeX
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run();
-                  setShowInsert(false);
-                }}
-                className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-slate-100 cursor-pointer"
+                <Sigma className="h-3.5 w-3.5 text-violet-600" /> Fórmula matemática (KaTeX)
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => openDialog('code')}
+                className="flex items-center gap-2 rounded-xl px-2.5 py-2 outline-none data-[highlighted]:bg-slate-100 cursor-pointer"
+              >
+                <Code2 className="h-3.5 w-3.5 text-slate-700" /> Bloco de código (com linguagem)
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() =>
+                  editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
+                }
+                className="flex items-center gap-2 rounded-xl px-2.5 py-2 outline-none data-[highlighted]:bg-slate-100 cursor-pointer"
               >
                 <Table2 className="h-3.5 w-3.5 text-slate-600" /> Tabela 3×3
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  editor.chain().focus().setHorizontalRule().run();
-                  setShowInsert(false);
-                }}
-                className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-left hover:bg-slate-100 cursor-pointer"
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                onSelect={() => editor.chain().focus().setHorizontalRule().run()}
+                className="flex items-center gap-2 rounded-xl px-2.5 py-2 outline-none data-[highlighted]:bg-slate-100 cursor-pointer"
               >
                 <Minus className="h-3.5 w-3.5 text-slate-500" /> Divisor horizontal
-              </button>
-            </div>
-          )}
+              </DropdownMenu.Item>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
+
+        <div className="mx-1 h-5 w-px bg-slate-200" />
+
+        {/* Block manipulation controls */}
+        <div className="inline-flex items-center gap-0.5" role="group" aria-label="Ações do bloco atual">
+          <button
+            type="button"
+            onClick={() => moveCurrentBlock(-1)}
+            aria-label="Mover bloco para cima"
+            title="Mover bloco para cima"
+            className="flex h-8 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 cursor-pointer"
+          >
+            <ArrowUp className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => moveCurrentBlock(1)}
+            aria-label="Mover bloco para baixo"
+            title="Mover bloco para baixo"
+            className="flex h-8 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 cursor-pointer"
+          >
+            <ArrowDown className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={duplicateCurrentBlock}
+            aria-label="Duplicar bloco atual"
+            title="Duplicar bloco atual"
+            className="flex h-8 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 cursor-pointer"
+          >
+            <Copy className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={deleteCurrentBlock}
+            aria-label="Excluir bloco atual"
+            title="Excluir bloco atual"
+            className="flex h-8 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
         </div>
 
-        <span className="ml-auto hidden pr-2 text-[11px] font-bold text-slate-400 sm:inline">
+        <span className="ml-auto hidden pr-2 text-[11px] font-bold text-slate-400 xl:inline">
           KaTeX: $x^2$ ou $$...$$
         </span>
       </div>
-      <EditorContent editor={editor} />
+
+      {/* Contextual Table editing bar */}
+      {inTable && (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 bg-sky-50/70 px-3 py-1.5 text-[11px] font-bold text-sky-900">
+          <span className="inline-flex items-center gap-1 text-sky-700">
+            <Table2 className="h-3.5 w-3.5" /> Tabela:
+          </span>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().addRowAfter().run()}
+            className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-white px-2 py-0.5 hover:bg-sky-100 cursor-pointer"
+          >
+            <Rows3 className="h-3 w-3" /> + Linha
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().deleteRow().run()}
+            className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-white px-2 py-0.5 hover:bg-sky-100 cursor-pointer"
+          >
+            - Linha
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().addColumnAfter().run()}
+            className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-white px-2 py-0.5 hover:bg-sky-100 cursor-pointer"
+          >
+            <Columns3 className="h-3 w-3" /> + Coluna
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().deleteColumn().run()}
+            className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-white px-2 py-0.5 hover:bg-sky-100 cursor-pointer"
+          >
+            - Coluna
+          </button>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().deleteTable().run()}
+            className="ml-auto inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-0.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
+          >
+            <Trash2 className="h-3 w-3" /> Excluir tabela
+          </button>
+        </div>
+      )}
+
+      <div className="rounded-b-2xl">
+        <EditorContent editor={editor} />
+      </div>
+
+      {/* Block Insert Modal (replaces window.prompt) */}
+      <Dialog.Root open={dialogKind !== null} onOpenChange={(o) => !o && closeDialog()}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs" />
+          <Dialog.Content className="fixed left-1/2 top-1/2 z-50 w-[94vw] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-center justify-between gap-2">
+              <Dialog.Title className="text-base font-black text-slate-900">
+                {dialogKind === 'image' && 'Inserir imagem'}
+                {dialogKind === 'video' && 'Inserir vídeo / aula'}
+                {dialogKind === 'audio' && 'Inserir áudio / podcast'}
+                {dialogKind === 'material' && 'Inserir material complementar'}
+                {dialogKind === 'link' && 'Inserir link externo'}
+                {dialogKind === 'formula' && 'Inserir fórmula matemática (KaTeX)'}
+                {dialogKind === 'code' && 'Inserir bloco de código'}
+              </Dialog.Title>
+              <button
+                type="button"
+                onClick={closeDialog}
+                aria-label="Fechar"
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              {(dialogKind === 'image' ||
+                dialogKind === 'video' ||
+                dialogKind === 'audio' ||
+                dialogKind === 'material' ||
+                dialogKind === 'link') && (
+                <label className="block space-y-1">
+                  <span className="text-xs font-extrabold uppercase text-slate-600">
+                    URL (https://...)
+                  </span>
+                  <Input
+                    type="url"
+                    value={formUrl}
+                    onChange={(e) => setFormUrl(e.target.value)}
+                    placeholder="https://..."
+                    autoFocus
+                  />
+                </label>
+              )}
+
+              {dialogKind === 'image' && (
+                <>
+                  <label className="block space-y-1">
+                    <span className="text-xs font-extrabold uppercase text-slate-600">
+                      Texto alternativo (acessibilidade)
+                    </span>
+                    <Input
+                      value={formAlt}
+                      onChange={(e) => setFormAlt(e.target.value)}
+                      placeholder="Descreva o conteúdo da imagem para leitores de tela"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-xs font-extrabold uppercase text-slate-600">
+                      Legenda (opcional)
+                    </span>
+                    <Input
+                      value={formCaption}
+                      onChange={(e) => setFormCaption(e.target.value)}
+                      placeholder="Ex.: Figura 1 — Fluxo do processo"
+                    />
+                  </label>
+                  <div className="space-y-1">
+                    <span className="text-xs font-extrabold uppercase text-slate-600">
+                      Tamanho de exibição
+                    </span>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {(
+                        [
+                          { id: 'sm', label: 'Pequena' },
+                          { id: 'md', label: 'Média' },
+                          { id: 'lg', label: 'Grande' },
+                          { id: 'full', label: 'Total' },
+                        ] as const
+                      ).map((sz) => (
+                        <button
+                          key={sz.id}
+                          type="button"
+                          onClick={() => setFormImageSize(sz.id)}
+                          className={`rounded-xl border py-1.5 text-xs font-bold cursor-pointer ${
+                            formImageSize === sz.id
+                              ? 'border-[#58CC02] bg-[#58CC02]/10 text-[#2E7200]'
+                              : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          {sz.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {(dialogKind === 'video' ||
+                dialogKind === 'audio' ||
+                dialogKind === 'material' ||
+                dialogKind === 'link') && (
+                <label className="block space-y-1">
+                  <span className="text-xs font-extrabold uppercase text-slate-600">
+                    {dialogKind === 'link' ? 'Texto do link' : 'Título'}
+                  </span>
+                  <Input
+                    value={formTitle}
+                    onChange={(e) => setFormTitle(e.target.value)}
+                    placeholder={
+                      dialogKind === 'video'
+                        ? 'Ex.: Aula 01 — Demonstração prática'
+                        : dialogKind === 'material'
+                          ? 'Ex.: Apostila em PDF (Unidade 1)'
+                          : 'Título de exibição'
+                    }
+                  />
+                </label>
+              )}
+
+              {dialogKind === 'video' && (
+                <label className="block space-y-1">
+                  <span className="text-xs font-extrabold uppercase text-slate-600">
+                    Descrição (opcional)
+                  </span>
+                  <Input
+                    value={formCaption}
+                    onChange={(e) => setFormCaption(e.target.value)}
+                    placeholder="Breve contexto do que observar no vídeo"
+                  />
+                </label>
+              )}
+
+              {dialogKind === 'formula' && (
+                <>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFormFormulaDisplay('block')}
+                      className={`flex-1 rounded-xl border py-1.5 text-xs font-bold cursor-pointer ${
+                        formFormulaDisplay === 'block'
+                          ? 'border-[#58CC02] bg-[#58CC02]/10 text-[#2E7200]'
+                          : 'border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      Bloco centralizado ($$...$$)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormFormulaDisplay('inline')}
+                      className={`flex-1 rounded-xl border py-1.5 text-xs font-bold cursor-pointer ${
+                        formFormulaDisplay === 'inline'
+                          ? 'border-[#58CC02] bg-[#58CC02]/10 text-[#2E7200]'
+                          : 'border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      Na linha ($...$)
+                    </button>
+                  </div>
+                  <label className="block space-y-1">
+                    <span className="text-xs font-extrabold uppercase text-slate-600">
+                      Expressão LaTeX
+                    </span>
+                    <textarea
+                      rows={3}
+                      value={formFormula}
+                      onChange={(e) => setFormFormula(e.target.value)}
+                      className="w-full rounded-2xl border-2 border-slate-200 bg-slate-50 px-3 py-2 font-mono text-sm focus:border-[#58CC02] focus:outline-none"
+                      autoFocus
+                    />
+                  </label>
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                    <p className="mb-2 text-[11px] font-extrabold uppercase text-slate-400">
+                      Pré-visualização em tempo real
+                    </p>
+                    {formulaPreview.error ? (
+                      <p className="text-xs font-bold text-rose-600">{formulaPreview.error}</p>
+                    ) : (
+                      <div
+                        className="overflow-x-auto text-center text-slate-900"
+                        dangerouslySetInnerHTML={{ __html: formulaPreview.html }}
+                      />
+                    )}
+                  </div>
+                </>
+              )}
+
+              {dialogKind === 'code' && (
+                <>
+                  <label className="block space-y-1">
+                    <span className="text-xs font-extrabold uppercase text-slate-600">
+                      Linguagem
+                    </span>
+                    <select
+                      value={formCodeLang}
+                      onChange={(e) => setFormCodeLang(e.target.value)}
+                      className="min-h-10 w-full rounded-2xl border-2 border-slate-200 bg-slate-50 px-3 text-sm font-bold"
+                    >
+                      {CODE_LANGUAGES.map((l) => (
+                        <option key={l.value} value={l.value}>
+                          {l.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-xs font-extrabold uppercase text-slate-600">
+                      Código
+                    </span>
+                    <textarea
+                      rows={6}
+                      value={formCodeBody}
+                      onChange={(e) => setFormCodeBody(e.target.value)}
+                      placeholder="def exemplo(x):&#10;    return x * 2"
+                      className="w-full rounded-2xl border-2 border-slate-200 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 focus:border-[#58CC02] focus:outline-none"
+                      autoFocus
+                    />
+                  </label>
+                </>
+              )}
+
+              {formError && (
+                <p role="alert" className="text-xs font-bold text-rose-600">
+                  {formError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <Button variant="outline" size="sm" onClick={closeDialog}>
+                  Cancelar
+                </Button>
+                <Button variant="brand" size="sm" onClick={submitDialog}>
+                  Inserir bloco
+                </Button>
+              </div>
+            </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </div>
   );
 }

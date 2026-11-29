@@ -212,7 +212,14 @@ export type SelectedNode =
   | { kind: 'lesson'; id: string }
   | { kind: 'activity'; id: string; lessonId: string };
 
-export type SaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
+export type SaveStatus =
+  | 'idle'
+  | 'dirty'
+  | 'saving'
+  | 'saved'
+  | 'reconnecting'
+  | 'conflict'
+  | 'error';
 
 export type LessonTab = 'content' | 'activities' | 'settings' | 'competencies' | 'preview';
 
