@@ -9,10 +9,48 @@
 - Capacitor pode exigir estratégia de armazenamento/troca de token distinta; não assumir que o fluxo web serve sem adaptação.
 
 ## Autorização
-- RBAC e verificação de tenant no servidor.
+- RBAC e verificação de tenant no servidor (`backend/app/core/security.py`).
 - Menor privilégio.
 - Testes negativos para acesso cruzado entre organizações.
-- Ações administrativas auditadas.
+- Ações administrativas auditadas (`audit_logs`).
+
+### Papéis (tipos de usuário) — `CONFIRMADO`
+
+Um usuário pode possuir **papéis globais** (`user_roles`) e/ou **papéis por organização** (`organization_memberships`, com `status = 'active'`). No auto-cadastro (`POST /api/v1/auth/register`), o papel padrão atribuído é `student`.
+
+| Slug | Nome | Escopo | Resumo do papel |
+|---|---|---|---|
+| `platform_admin` | Administrador da Plataforma | Global | Governança total da plataforma, de todos os usuários/papéis, organizações, auditoria e catálogo. |
+| `org_admin` | Administrador Institucional | Organizacional (ou catálogo global se atribuído globalmente) | Gestão completa da(s) sua(s) organização(ões), membros, turmas, aprovação/publicação/exclusão de conteúdo e auditoria da organização. |
+| `teacher` | Professor / Autor | Organizacional (ou catálogo global se atribuído globalmente) | Criação e edição de cursos/disciplinas/módulos/lições/trilhas/atividades no Studio, envio para revisão, gestão de turmas/matrículas e painel docente. |
+| `student` | Estudante | Padrão (B2C) e/ou Organizacional (B2B) | Execução de trilhas, lições, atividades, revisões adaptativas, gamificação, offline/sync e gestão da própria conta (LGPD). |
+
+> **Isolamento multi-tenant (`CONFIRMADO`)**: `platform_admin` tem acesso global. `org_admin`, `teacher` e `student` enxergam apenas conteúdos públicos (`organization_id IS NULL`) e recursos pertencentes às organizações em que possuem vínculo ativo.
+
+### Matriz de permissões implementadas — `CONFIRMADO`
+
+| Área / Permissão | `platform_admin` | `org_admin` | `teacher` | `student` |
+|---|:---:|:---:|:---:|:---:|
+| **Conta própria e LGPD** (perfil, preferências, exportar dados, anonimizar/excluir própria conta) | Sim | Sim | Sim | Sim |
+| **Jornada de estudo** (ver catálogo publicado, iniciar/concluir lições, tentativas, XP, domínio, revisões, offline/sync) | Sim | Sim | Sim | Sim |
+| **Tutor IA — explicar erro e ver próprio consumo** (`/api/v1/ai/explain-error`, `/usage/me`) | Sim | Sim | Sim | Sim |
+| **Acessar Studio (`/builder`) e Painel Docente (`/teacher`)** | Sim | Sim | Sim | Não |
+| **Criar, editar, duplicar, reordenar, exportar/importar conteúdo** (cursos, disciplinas, unidades, trilhas, módulos, lições, atividades) | Sim (global) | Sim (sua org) | Sim (sua org) | Não |
+| **Pré-visualizar lição/trilha, validar publicação e ver histórico de versões** | Sim | Sim (sua org) | Sim (sua org) | Não |
+| **Enviar conteúdo para revisão editorial** (`submit-review`) | Sim | Sim (sua org) | Sim (sua org) | Não |
+| **Sugerir atividades com IA** (`/api/v1/ai/suggest-activities`, sempre rascunho) | Sim | Sim (sua org) | Sim (sua org) | Não |
+| **Aprovar, rejeitar, publicar, arquivar ou restaurar conteúdo** (disciplinas, módulos, lições, status de cursos/trilhas) | Sim (global) | Sim (sua org) | Não | Não |
+| **Excluir cursos** (incluindo cascata `?force=true`) **e excluir disciplinas** | Sim (global) | Sim (sua org) | Não | Não |
+| **Definir professores vinculados a cursos e disciplinas** (`PUT .../teachers`) | Sim (global) | Sim (sua org) | Não | Não |
+| **Analytics e relatórios docentes** (`/api/v1/analytics/overview`, `/classes/<id>`) | Sim (global) | Sim (sua org) | Sim (sua org) | Não |
+| **Listar turmas da própria organização** (`GET /organizations/<id>/classes`) | Sim (todas) | Sim (sua org) | Sim (sua org) | Sim (sua org) |
+| **Criar turmas, listar membros e matricular alunos** (`POST .../classes`, `GET .../members`, `GET/POST .../enrollments`) | Sim (global) | Sim (sua org) | Sim (sua org) | Não |
+| **Criar organização** (`POST /organizations`) | Sim | Sim | Não | Não |
+| **Editar organização e adicionar/gerir membros** (`PATCH /organizations/<id>`, `POST .../members`) | Sim (global) | Sim (sua org) | Não | Não |
+| **Consultar logs de auditoria** (`GET /api/v1/audit-logs`) | Sim (todos) | Sim (sua org) | Não | Não |
+| **Listar todos os usuários e alterar papéis globais** (`GET /admin/users`, `PATCH /admin/users/<id>/roles`) | Sim | Não | Não | Não |
+
+> **Regra de validação**: as verificações no frontend (`isAuthorUser`, `isAdminPublisher` em `frontend/src/stores/authStore.ts`) servem apenas para UX/navegação; toda autorização é revalidada obrigatoriamente no backend (`@require_auth`, `@require_roles` e métodos de `UserAccessContext`).
 
 ## Dados
 - Minimização e finalidade explícita.
