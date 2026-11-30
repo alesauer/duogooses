@@ -117,6 +117,12 @@ class ContainerUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=2000)
 
 
+class ModuleUpdate(ContainerUpdate):
+    emoji: str | None = Field(default=None, max_length=16)
+    illustration_key: str | None = Field(default=None, max_length=60)
+    image_url: str | None = Field(default=None, max_length=500)
+
+
 class LessonCreate(BaseModel):
     title: str = Field(min_length=2, max_length=200)
     summary: str = Field(default="", max_length=1000)
@@ -998,13 +1004,35 @@ def builder_manage_module(module_id: str):
         db.session.commit()
         return jsonify({"message": "Módulo removido."}), 200
 
-    payload = ContainerUpdate.model_validate(request.get_json(silent=True) or {})
+    payload = ModuleUpdate.model_validate(request.get_json(silent=True) or {})
     if payload.title is not None:
         mod.title = payload.title.strip()
     if payload.description is not None:
         mod.description = payload.description.strip()
+    if payload.emoji is not None:
+        mod.emoji = payload.emoji.strip()
+    if payload.illustration_key is not None:
+        mod.illustration_key = payload.illustration_key.strip()
+    if payload.image_url is not None:
+        url_clean = payload.image_url.strip()
+        if url_clean and not url_clean.lower().startswith(("http://", "https://")):
+            raise AppError(
+                "VALIDATION_ERROR",
+                "URL da imagem do módulo deve iniciar com http:// ou https://.",
+                422,
+            )
+        mod.image_url = url_clean
     db.session.commit()
-    return jsonify({"id": str(mod.id), "title": mod.title, "description": mod.description}), 200
+    return jsonify(
+        {
+            "id": str(mod.id),
+            "title": mod.title,
+            "description": mod.description,
+            "emoji": mod.emoji,
+            "illustration_key": mod.illustration_key,
+            "image_url": mod.image_url,
+        }
+    ), 200
 
 
 @content_blp.route("/builder/modules/<module_id>/lessons", methods=["POST"])

@@ -313,6 +313,9 @@ class Module(Base):
     )
     title: Mapped[str] = mapped_column(String(180), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    emoji: Mapped[str] = mapped_column(String(16), nullable=False, default="")
+    illustration_key: Mapped[str] = mapped_column(String(60), nullable=False, default="")
+    image_url: Mapped[str] = mapped_column(String(500), nullable=False, default="")
     position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="draft")
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(

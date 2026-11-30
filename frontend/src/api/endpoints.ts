@@ -327,8 +327,24 @@ export const api = {
     }),
   builderDeletePath: (pathId: string) =>
     apiFetch<{ message: string }>(`/builder/learning-paths/${pathId}`, { method: 'DELETE' }),
-  builderUpdateModule: (moduleId: string, body: { title?: string; description?: string }) =>
-    apiFetch<{ id: string; title: string }>(`/builder/modules/${moduleId}`, {
+  builderUpdateModule: (
+    moduleId: string,
+    body: {
+      title?: string;
+      description?: string;
+      emoji?: string;
+      illustration_key?: string;
+      image_url?: string;
+    },
+  ) =>
+    apiFetch<{
+      id: string;
+      title: string;
+      description?: string;
+      emoji?: string;
+      illustration_key?: string;
+      image_url?: string;
+    }>(`/builder/modules/${moduleId}`, {
       method: 'PATCH',
       body,
     }),

@@ -746,3 +746,23 @@ def test_studio_refinements_autosave_conflict_duplicate_validation_versions_and_
     assert vers_after["versions"][0]["is_current"] is True
     assert vers_after["versions"][1]["version_number"] == 1
     assert vers_after["versions"][1]["is_current"] is False
+
+    # 9. Module visual identity (emoji, preset illustration, image URL) & validation
+    bad_vis = client.patch(
+        f"/api/v1/builder/modules/{mod['id']}",
+        headers=admin,
+        json={"image_url": "javascript:alert(1)"},
+    )
+    assert bad_vis.status_code == 422
+
+    ok_vis = client.patch(
+        f"/api/v1/builder/modules/{mod['id']}",
+        headers=admin,
+        json={"emoji": "", "illustration_key": "goose-qa", "image_url": ""},
+    )
+    assert ok_vis.status_code == 200
+    assert ok_vis.get_json()["illustration_key"] == "goose-qa"
+
+    tree_vis = client.get(f"/api/v1/builder/subjects/{s_pub['id']}", headers=admin).get_json()
+    mod_out = next(m for m in tree_vis["modules"] if m["id"] == mod["id"])
+    assert mod_out["illustration_key"] == "goose-qa"

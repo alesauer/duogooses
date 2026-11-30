@@ -37,10 +37,13 @@ import {
   Route,
   Search,
   Send,
+  SmilePlus,
   Trash2,
   X,
 } from 'lucide-react';
+import { ModuleVisual, hasModuleVisual } from '@/components/learning-ui/ModuleVisual';
 import { Badge, Card } from '@/components/ui/Card';
+import { ModuleVisualModal, type ModuleVisualValue } from './ModuleVisualModal';
 import type {
   StudioLessonSummary,
   StudioModule,
@@ -71,6 +74,7 @@ export interface SubjectManagerViewProps {
     orderedIds: string[],
   ) => Promise<void>;
   onPublishModule?: (module: StudioModule) => void;
+  onUpdateModuleVisual?: (moduleId: string, visual: ModuleVisualValue) => Promise<void>;
 }
 
 const LESSON_STATUS: Record<string, { label: string; tone: 'brand' | 'gold' | 'neutral' | 'coral' }> = {
@@ -280,6 +284,7 @@ function SortableModuleCard({
   onDuplicateLesson,
   onRequestDuplicateModule,
   onPublishModule,
+  onRequestEditVisual,
   onMove,
   onDelete,
   onReorderLessons,
@@ -297,6 +302,7 @@ function SortableModuleCard({
   onDuplicateLesson: (id: string) => Promise<void>;
   onRequestDuplicateModule: (module: StudioModule) => void;
   onPublishModule?: (module: StudioModule) => void;
+  onRequestEditVisual?: (module: StudioModule) => void;
   onMove: (kind: 'module' | 'lesson', id: string, title: string) => void;
   onDelete: (kind: 'module' | 'lesson', id: string, title: string) => void;
   onReorderLessons: (orderedIds: string[]) => Promise<void>;
@@ -380,9 +386,20 @@ function SortableModuleCard({
             ) : (
               <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" />
             )}
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
-              <BookOpen className="h-4 w-4" />
-            </div>
+            {hasModuleVisual(module) ? (
+              <ModuleVisual
+                emoji={module.emoji}
+                illustrationKey={module.illustration_key}
+                imageUrl={module.image_url}
+                title={module.title}
+                size="sm"
+                className="shrink-0"
+              />
+            ) : (
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+                <BookOpen className="h-4 w-4" />
+              </div>
+            )}
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="rounded-md bg-slate-200/70 px-1.5 py-0.5 font-mono text-[10px] font-black uppercase text-slate-600">
@@ -391,11 +408,10 @@ function SortableModuleCard({
                 <h3 className="truncate text-sm font-extrabold text-slate-900">{module.title}</h3>
                 {module.lessons.length > 0 && (
                   <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                      completionPct === 100
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${completionPct === 100
                         ? 'bg-emerald-50 text-emerald-700'
                         : 'bg-amber-50 text-amber-700'
-                    }`}
+                      }`}
                   >
                     {completionPct === 100 && <CheckCircle2 className="h-3 w-3" />}
                     {completionPct}% completo
@@ -428,6 +444,24 @@ function SortableModuleCard({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {onRequestEditVisual && (
+            <button
+              type="button"
+              onClick={() => onRequestEditVisual(module)}
+              title="Adicionar ou alterar emoji, ilustração ou imagem do módulo na trilha"
+              aria-label={`Visual do módulo ${module.title}`}
+              className={`inline-flex h-8 items-center gap-1 rounded-xl border px-2.5 text-xs font-bold transition cursor-pointer ${
+                hasModuleVisual(module)
+                  ? 'border-[#58CC02]/50 bg-[#58CC02]/8 text-[#2E7200] hover:bg-[#58CC02]/15'
+                  : 'border-slate-200 bg-white text-slate-600 hover:border-[#58CC02] hover:text-[#2E7200]'
+              }`}
+            >
+              <SmilePlus className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">
+                {hasModuleVisual(module) ? 'Visual' : 'Visual / Emoji'}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -462,6 +496,14 @@ function SortableModuleCard({
                     className="flex items-center gap-2 rounded-xl px-2.5 py-2 text-[#2E7200] outline-none hover:bg-[#58CC02]/10 cursor-pointer"
                   >
                     <Send className="h-3.5 w-3.5" /> Publicar módulo...
+                  </DropdownMenu.Item>
+                )}
+                {onRequestEditVisual && (
+                  <DropdownMenu.Item
+                    onSelect={() => onRequestEditVisual(module)}
+                    className="flex items-center gap-2 rounded-xl px-2.5 py-2 outline-none hover:bg-slate-100 cursor-pointer"
+                  >
+                    <SmilePlus className="h-3.5 w-3.5 text-[#58CC02]" /> Visual / Emoji na trilha
                   </DropdownMenu.Item>
                 )}
                 <DropdownMenu.Item
@@ -602,6 +644,7 @@ function SortableUnitSection({
   onDuplicateLesson,
   onRequestDuplicateModule,
   onPublishModule,
+  onRequestEditVisual,
   onMove,
   onDelete,
   onReorder,
@@ -623,6 +666,7 @@ function SortableUnitSection({
   onDuplicateLesson: (id: string) => Promise<void>;
   onRequestDuplicateModule: (module: StudioModule) => void;
   onPublishModule?: (module: StudioModule) => void;
+  onRequestEditVisual?: (module: StudioModule) => void;
   onMove: (kind: 'module' | 'lesson', id: string, title: string) => void;
   onDelete: (kind: 'unit' | 'module' | 'lesson', id: string, title: string) => void;
   onReorder: (
@@ -811,6 +855,7 @@ function SortableUnitSection({
                       onDuplicateLesson={onDuplicateLesson}
                       onRequestDuplicateModule={onRequestDuplicateModule}
                       onPublishModule={onPublishModule}
+                      onRequestEditVisual={onRequestEditVisual}
                       onMove={onMove}
                       onDelete={onDelete}
                       onReorderLessons={(ids) => onReorder('lesson', mod.id, ids)}
@@ -873,6 +918,7 @@ export function SubjectManagerView({
   onDelete,
   onReorder,
   onPublishModule,
+  onUpdateModuleVisual,
 }: SubjectManagerViewProps) {
   const [search, setSearch] = useState('');
   const [lessonFilter, setLessonFilter] = useState<LessonFilter>('all');
@@ -880,6 +926,7 @@ export function SubjectManagerView({
   const [expandedModules, setExpandedModules] = useState<Record<string, boolean>>({});
   const [dupModuleDialog, setDupModuleDialog] = useState<StudioModule | null>(null);
   const [dupBusy, setDupBusy] = useState(false);
+  const [visualDialogMod, setVisualDialogMod] = useState<StudioModule | null>(null);
 
   // Quick inline creation bars at discipline level
   const [inlineCreate, setInlineCreate] = useState<'unit' | 'module' | null>(null);
@@ -1074,11 +1121,10 @@ export function SubjectManagerView({
                   key={f.id}
                   type="button"
                   onClick={() => setLessonFilter(f.id)}
-                  className={`rounded-xl px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
-                    lessonFilter === f.id
+                  className={`rounded-xl px-3 py-1.5 text-xs font-bold transition cursor-pointer ${lessonFilter === f.id
                       ? 'bg-slate-900 text-white'
                       : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
-                  }`}
+                    }`}
                 >
                   {f.label}
                 </button>
@@ -1195,6 +1241,9 @@ export function SubjectManagerView({
                         onDuplicateLesson={(lid) => onDuplicate('lesson', lid)}
                         onRequestDuplicateModule={(mod) => setDupModuleDialog(mod)}
                         onPublishModule={onPublishModule}
+                        onRequestEditVisual={
+                          onUpdateModuleVisual ? (mod) => setVisualDialogMod(mod) : undefined
+                        }
                         onMove={onMove}
                         onDelete={onDelete}
                         onReorder={onReorder}
@@ -1248,6 +1297,9 @@ export function SubjectManagerView({
                           onDuplicateLesson={(lid) => onDuplicate('lesson', lid)}
                           onRequestDuplicateModule={(m) => setDupModuleDialog(m)}
                           onPublishModule={onPublishModule}
+                          onRequestEditVisual={
+                            onUpdateModuleVisual ? (m) => setVisualDialogMod(m) : undefined
+                          }
                           onMove={onMove}
                           onDelete={onDelete}
                           onReorderLessons={(ids) => onReorder('lesson', mod.id, ids)}
@@ -1358,6 +1410,24 @@ export function SubjectManagerView({
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
+
+      {/* Module Visual / Emoji / Illustration Modal */}
+      {onUpdateModuleVisual && (
+        <ModuleVisualModal
+          open={Boolean(visualDialogMod)}
+          moduleTitle={visualDialogMod?.title || ''}
+          initial={{
+            emoji: visualDialogMod?.emoji || '',
+            illustration_key: visualDialogMod?.illustration_key || '',
+            image_url: visualDialogMod?.image_url || '',
+          }}
+          onClose={() => setVisualDialogMod(null)}
+          onSave={async (visual) => {
+            if (!visualDialogMod) return;
+            await onUpdateModuleVisual(visualDialogMod.id, visual);
+          }}
+        />
+      )}
     </div>
   );
 }

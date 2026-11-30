@@ -1,7 +1,8 @@
 import { Check, CloudDownload, CloudOff, Play, Sparkles, Star } from 'lucide-react';
-import type { ProgressOverview, StudentLessonNode, SubjectTree } from '@/api/types';
+import type { ProgressOverview, StudentLessonNode, SubjectTree, TreeModule } from '@/api/types';
 import { Badge } from '@/components/ui/Card';
 import { Mascot } from './Mascot';
+import { ModuleVisual, hasModuleVisual } from './ModuleVisual';
 
 interface LessonNodeProps {
   lesson: StudentLessonNode;
@@ -112,38 +113,67 @@ export function LearningPath({
     );
   }
 
-  const renderModule = (mod: { id: string; title: string; lessons: StudentLessonNode[] }) => (
-    <div key={mod.id} className="space-y-6">
-      <div className="flex items-center gap-3">
-        <div className="h-0.5 flex-1 bg-slate-200" />
-        <Badge tone="neutral" className="px-3 py-1 text-xs">
-          {mod.title}
-        </Badge>
-        <div className="h-0.5 flex-1 bg-slate-200" />
-      </div>
+  let moduleVisualIdx = 0;
 
-      <div className="relative flex flex-col items-center gap-8 py-2">
-        {mod.lessons.map((lesson) => {
-          const offset = WINDING_OFFSETS[globalNodeIdx % WINDING_OFFSETS.length];
-          globalNodeIdx += 1;
-          const pr = progressMap[lesson.id];
-          const status = pr?.status ?? 'not_started';
-          return (
-            <LessonNode
-              key={lesson.id}
-              lesson={lesson}
-              status={status}
-              isRecommended={recommendedLessonId === lesson.id}
-              offsetClass={offset}
-              isDownloaded={downloadedIds.has(lesson.id)}
-              onStart={onStartLesson}
-              onToggleDownload={onToggleDownload}
-            />
-          );
-        })}
+  const renderModule = (mod: TreeModule<StudentLessonNode>) => {
+    const showVisual = hasModuleVisual(mod);
+    const side: 'right' | 'left' = moduleVisualIdx % 2 === 0 ? 'right' : 'left';
+    moduleVisualIdx += 1;
+
+    return (
+      <div key={mod.id} className="space-y-6">
+        <div className="flex items-center gap-3">
+          <div className="h-0.5 flex-1 bg-slate-200" />
+          <Badge tone="neutral" className="inline-flex items-center gap-1.5 px-3 py-1 text-xs">
+            {mod.emoji && !mod.illustration_key && !mod.image_url && (
+              <span aria-hidden="true">{mod.emoji}</span>
+            )}
+            <span>{mod.title}</span>
+          </Badge>
+          <div className="h-0.5 flex-1 bg-slate-200" />
+        </div>
+
+        {/* Duolingo-style winding lesson path with floating module visual beside the lessons */}
+        <div className="relative mx-auto flex max-w-xl flex-col items-center gap-8 py-2">
+          {showVisual && (
+            <div
+              className={`pointer-events-none flex flex-col items-center gap-1.5 sm:absolute sm:top-1/2 sm:-translate-y-1/2 ${
+                side === 'right' ? 'sm:right-2' : 'sm:left-2'
+              }`}
+            >
+              <ModuleVisual
+                emoji={mod.emoji}
+                illustrationKey={mod.illustration_key}
+                imageUrl={mod.image_url}
+                title={mod.title}
+                size="xl"
+                className="transition-transform duration-300"
+              />
+            </div>
+          )}
+
+          {mod.lessons.map((lesson) => {
+            const offset = WINDING_OFFSETS[globalNodeIdx % WINDING_OFFSETS.length];
+            globalNodeIdx += 1;
+            const pr = progressMap[lesson.id];
+            const status = pr?.status ?? 'not_started';
+            return (
+              <LessonNode
+                key={lesson.id}
+                lesson={lesson}
+                status={status}
+                isRecommended={recommendedLessonId === lesson.id}
+                offsetClass={offset}
+                isDownloaded={downloadedIds.has(lesson.id)}
+                onStart={onStartLesson}
+                onToggleDownload={onToggleDownload}
+              />
+            );
+          })}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div className="space-y-8">

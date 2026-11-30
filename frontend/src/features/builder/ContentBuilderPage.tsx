@@ -1753,6 +1753,11 @@ export function ContentBuilderPage() {
           onDelete={(kind, id, title) => void handleRequestDelete(kind, id, title)}
           onReorder={handleReorder}
           onPublishModule={canPublish ? (mod) => setPublishModuleDialog(mod) : undefined}
+          onUpdateModuleVisual={async (moduleId, visual) => {
+            await api.builderUpdateModule(moduleId, visual);
+            await loadTree(tree.id);
+            showToast('Visual do módulo atualizado!');
+          }}
         />
       )}
 

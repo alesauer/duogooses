@@ -161,6 +161,9 @@ export interface TreeModule<TLesson> {
   learning_path_id: string | null;
   title: string;
   description: string;
+  emoji?: string;
+  illustration_key?: string;
+  image_url?: string;
   position: number;
   status: string;
   lessons: TLesson[];

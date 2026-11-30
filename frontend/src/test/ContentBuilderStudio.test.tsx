@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { api } from '@/api/endpoints';
+import { LearningPath } from '@/components/learning-ui/LearningPath';
 import { MathText } from '@/components/MathText';
 import { CourseDetailView } from '@/features/builder/CourseDetailView';
 import { CoursesCatalogView } from '@/features/builder/CoursesCatalogView';
@@ -564,5 +565,84 @@ describe('Studio Refinements (Counters, Numbering, Module Metrics & Informative 
     const iframes = container.querySelectorAll('iframe');
     expect(iframes.length).toBe(1);
     expect(iframes[0].getAttribute('src')).toBe('https://www.youtube.com/embed/dQw4w9WgXcQ');
+  });
+
+  it('allows picking preset illustrations/emojis beside a module and renders them beside lessons in LearningPath', async () => {
+    const user = userEvent.setup();
+    const onUpdateModuleVisual = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <SubjectManagerView
+        tree={mockTree}
+        onOpenLesson={vi.fn()}
+        onPreviewLesson={vi.fn()}
+        onCreateUnit={vi.fn()}
+        onCreateModule={vi.fn()}
+        onCreateLesson={vi.fn()}
+        onRename={vi.fn()}
+        onDuplicate={vi.fn()}
+        onMove={vi.fn()}
+        onDelete={vi.fn()}
+        onReorder={vi.fn()}
+        onUpdateModuleVisual={onUpdateModuleVisual}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: /Visual do módulo Módulo 1 — Introdução/i }));
+    await user.click(await screen.findByText('Ganso QA & Testes'));
+    await user.click(screen.getByRole('button', { name: /Salvar visual do módulo/i }));
+
+    expect(onUpdateModuleVisual).toHaveBeenCalledWith('mod-1', {
+      emoji: '',
+      illustration_key: 'goose-qa',
+      image_url: '',
+    });
+
+    // Verify LearningPath renders module emoji/illustration beside the lesson nodes
+    render(
+      <LearningPath
+        tree={{
+          ...mockTree,
+          units: [],
+          modules: [
+            {
+              id: 'mod-vis',
+              subject_id: 'subj-1',
+              unit_id: null,
+              learning_path_id: null,
+              title: 'Módulo QA Prático',
+              description: '',
+              emoji: '🚀',
+              illustration_key: '',
+              image_url: '',
+              position: 0,
+              status: 'published',
+              lessons: [
+                {
+                  id: 'les-vis',
+                  module_id: 'mod-vis',
+                  title: 'Lição 1',
+                  summary: '',
+                  objective: '',
+                  estimated_minutes: 5,
+                  position: 0,
+                  version_number: 1,
+                  published_version_id: 'v1',
+                  activity_count: 1,
+                },
+              ],
+            },
+          ],
+        }}
+        progressMap={{}}
+        recommendedLessonId="les-vis"
+        downloadedIds={new Set()}
+        onStartLesson={vi.fn()}
+        onToggleDownload={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByText('🚀').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Módulo QA Prático')).toBeInTheDocument();
   });
 });
