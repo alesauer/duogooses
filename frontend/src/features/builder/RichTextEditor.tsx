@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { TextSelection } from '@tiptap/pm/state';
-import { EditorContent, useEditor } from '@tiptap/react';
+import { EditorContent, Node, mergeAttributes, useEditor } from '@tiptap/react';
 import Image from '@tiptap/extension-image';
 import Link from '@tiptap/extension-link';
 import Placeholder from '@tiptap/extension-placeholder';
@@ -49,6 +49,7 @@ import {
 import { MathText } from '@/components/MathText';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { sanitizeLessonHtml, toTrustedVideoEmbedUrl } from '@/utils/safeHtml';
 
 interface RichTextEditorProps {
   value: string;
@@ -85,28 +86,62 @@ function isSafeHttpUrl(url: string): boolean {
   return /^https?:\/\/.+/i.test(url.trim());
 }
 
-/** Extract body if full HTML doc was pasted and strip unsafe tags/attributes. */
-function sanitizeAndNormalizeHtml(raw: string): string {
-  let html = (raw || '').trim();
-  const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
-  if (bodyMatch) {
-    html = bodyMatch[1].trim();
-  }
-  return html
-    .replace(/<!DOCTYPE[^>]*>/gi, '')
-    .replace(/<\s*(script|style|iframe|object|embed|form|head|meta|link)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
-    .replace(/<\s*(script|style|iframe|object|embed|meta|link)\b[^>]*\/?>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript:/gi, '')
-    .replace(/data:\s*text\/html/gi, '')
-    .trim();
-}
+const VideoEmbed = Node.create({
+  name: 'videoEmbed',
+  group: 'block',
+  atom: true,
+  selectable: true,
+  draggable: true,
+
+  addAttributes() {
+    return {
+      src: { default: null },
+      title: { default: 'Vídeo incorporado' },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'iframe[src]',
+        getAttrs: (el) => {
+          const dom = el as HTMLElement;
+          const safeSrc = toTrustedVideoEmbedUrl(dom.getAttribute('src') || '');
+          if (!safeSrc) return false;
+          return {
+            src: safeSrc,
+            title: dom.getAttribute('title') || 'Vídeo incorporado',
+          };
+        },
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    const safeSrc = toTrustedVideoEmbedUrl(String(HTMLAttributes.src || ''));
+    if (!safeSrc) {
+      return ['p', {}, ''];
+    }
+    return [
+      'iframe',
+      mergeAttributes({
+        src: safeSrc,
+        title: String(HTMLAttributes.title || 'Vídeo incorporado'),
+        allowfullscreen: 'true',
+        loading: 'lazy',
+        referrerpolicy: 'strict-origin-when-cross-origin',
+        allow:
+          'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share',
+      }),
+    ];
+  },
+});
 
 function formatHtmlForEditing(html: string): string {
   if (!html) return '';
   return html
     .replace(
-      /(<\/(?:h[1-6]|p|ul|ol|li|blockquote|pre|table|thead|tbody|tr|div)>|<hr\s*\/?>)/gi,
+      /(<\/(?:h[1-6]|p|ul|ol|li|blockquote|pre|table|thead|tbody|tr|div|iframe)>|<hr\s*\/?>)/gi,
       '$1\n',
     )
     .replace(/\n{3,}/g, '\n\n')
@@ -153,6 +188,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
       TableRow,
       TableHeader,
       TableCell,
+      VideoEmbed,
     ],
     content: value || '',
     onUpdate: ({ editor: ed }) => {
@@ -231,7 +267,7 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
   };
 
   const applyRawHtmlToVisual = (switchBack = true) => {
-    const safe = sanitizeAndNormalizeHtml(rawHtml);
+    const safe = sanitizeLessonHtml(rawHtml);
     editor.commands.setContent(safe || '', false);
     const normalized = editor.getHTML();
     lastEmittedRef.current = normalized;
@@ -246,13 +282,13 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
 
   const handleRawHtmlChange = (nextRaw: string) => {
     setRawHtml(nextRaw);
-    const safe = sanitizeAndNormalizeHtml(nextRaw);
+    const safe = sanitizeLessonHtml(nextRaw);
     lastEmittedRef.current = safe;
     onChange(safe);
   };
 
   const handleConvertHtmlSnippet = (mode: 'insert' | 'replace') => {
-    const safe = sanitizeAndNormalizeHtml(formHtmlSnippet);
+    const safe = sanitizeLessonHtml(formHtmlSnippet);
     if (!safe) {
       setFormError('Cole ou digite um trecho de código HTML válido.');
       return;
@@ -335,13 +371,28 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
 
     if (dialogKind === 'video') {
       if (!isSafeHttpUrl(formUrl)) {
-        setFormError('Informe uma URL válida do vídeo (YouTube, Vimeo ou MP4).');
+        setFormError('Informe uma URL válida do vídeo (YouTube, Vimeo, Loom ou MP4).');
         return;
       }
       const title = formTitle.trim() || 'Vídeo complementar';
       const url = formUrl.trim();
       const desc = formCaption.trim();
+      const embedUrl = toTrustedVideoEmbedUrl(url);
       runAfterDialogClose(() => {
+        if (embedUrl) {
+          const nodes: Array<Record<string, unknown>> = [
+            { type: 'videoEmbed', attrs: { src: embedUrl, title } },
+          ];
+          if (desc) {
+            nodes.push({
+              type: 'paragraph',
+              content: [{ type: 'text', marks: [{ type: 'italic' }], text: desc }],
+            });
+          }
+          nodes.push({ type: 'paragraph' });
+          editor.chain().focus().insertContent(nodes).run();
+          return;
+        }
         const inline: Array<Record<string, unknown>> = [
           { type: 'text', marks: [{ type: 'bold' }], text: `Vídeo: ${title}` },
           { type: 'text', text: ' — ' },
@@ -1076,8 +1127,8 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
                 <p className="mb-2 border-b border-slate-100 pb-1.5 text-[10px] font-black uppercase tracking-wider text-slate-400">
                   Pré-visualização convertida em tempo real
                 </p>
-                {sanitizeAndNormalizeHtml(rawHtml) ? (
-                  <MathText text={sanitizeAndNormalizeHtml(rawHtml)} asHtml />
+                {sanitizeLessonHtml(rawHtml) ? (
+                  <MathText text={sanitizeLessonHtml(rawHtml)} asHtml />
                 ) : (
                   <p className="text-xs font-semibold text-slate-400">
                     Cole código HTML ao lado para visualizar o resultado convertido aqui.
@@ -1347,8 +1398,8 @@ export function RichTextEditor({ value, onChange, placeholder }: RichTextEditorP
                       Pré-visualização convertida
                     </p>
                     <div className="max-h-48 overflow-y-auto rounded-xl bg-white p-3">
-                      {sanitizeAndNormalizeHtml(formHtmlSnippet) ? (
-                        <MathText text={sanitizeAndNormalizeHtml(formHtmlSnippet)} asHtml />
+                      {sanitizeLessonHtml(formHtmlSnippet) ? (
+                        <MathText text={sanitizeLessonHtml(formHtmlSnippet)} asHtml />
                       ) : (
                         <p className="text-xs font-semibold text-slate-400">
                           A pré-visualização aparecerá aqui assim que você colar o HTML.

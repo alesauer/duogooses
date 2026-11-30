@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import katex from 'katex';
+import { sanitizeLessonHtml } from '@/utils/safeHtml';
 
 interface MathTextProps {
   text: string;
@@ -14,14 +15,6 @@ function escapeHtml(raw: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-}
-
-function sanitizeSafeHtml(rawHtml: string): string {
-  // Strip script/style/iframe and inline event handlers while preserving safe TipTap tags
-  return rawHtml
-    .replace(/<\s*(script|style|iframe|object|embed|form)[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript:/gi, '');
 }
 
 /**
@@ -95,7 +88,7 @@ function renderLatexSafelyInHtml(html: string): string {
 export function MathText({ text, className, asHtml = false }: MathTextProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const html = useMemo(() => {
-    const base = asHtml ? sanitizeSafeHtml(text || '') : escapeHtml(text || '');
+    const base = asHtml ? sanitizeLessonHtml(text || '') : escapeHtml(text || '');
     return asHtml ? renderLatexSafelyInHtml(base) : renderLatexInPlainSegment(base);
   }, [text, asHtml]);
 

@@ -537,4 +537,32 @@ describe('Studio Refinements (Counters, Numbering, Module Metrics & Informative 
     expect(container.querySelector('.katex')).toBeInTheDocument();
     expect(container.querySelector('pre code')?.textContent).toContain('$HOME');
   });
+
+  it('preserves trusted YouTube iframe embeds across HTML mode, Visual editor, and MathText while blocking untrusted iframes', async () => {
+    const user = userEvent.setup();
+    let latestHtml = '';
+    const onChange = vi.fn((html: string) => {
+      latestHtml = html;
+    });
+
+    render(<RichTextEditor value={latestHtml} onChange={onChange} />);
+
+    await user.click(screen.getByRole('button', { name: /^HTML$/i }));
+    const textarea = screen.getByLabelText('Código HTML da lição');
+    fireEvent.change(textarea, {
+      target: {
+        value:
+          '<h2>Aula em vídeo</h2><iframe width="560" height="315" src="https://www.youtube.com/embed/dQw4w9WgXcQ" title="YouTube video player" frameborder="0" allowfullscreen></iframe><iframe src="https://evil.example.com/hack"></iframe>',
+      },
+    });
+
+    await user.click(screen.getByRole('button', { name: /Converter para Visual/i }));
+    expect(latestHtml).toContain('https://www.youtube.com/embed/dQw4w9WgXcQ');
+    expect(latestHtml).not.toContain('evil.example.com');
+
+    const { container } = render(<MathText text={latestHtml} asHtml />);
+    const iframes = container.querySelectorAll('iframe');
+    expect(iframes.length).toBe(1);
+    expect(iframes[0].getAttribute('src')).toBe('https://www.youtube.com/embed/dQw4w9WgXcQ');
+  });
 });
