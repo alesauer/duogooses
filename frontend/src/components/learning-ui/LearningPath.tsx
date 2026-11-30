@@ -89,7 +89,16 @@ interface LearningPathProps {
   onToggleDownload: (lessonId: string, downloaded: boolean) => void;
 }
 
-const WINDING_OFFSETS = ['translate-x-0', 'translate-x-10', 'translate-x-14', 'translate-x-8', 'translate-x-0', '-translate-x-10', '-translate-x-14', '-translate-x-8'];
+const WINDING_OFFSETS = [
+  'translate-x-0',
+  'translate-x-4 sm:translate-x-10',
+  'translate-x-6 sm:translate-x-14',
+  'translate-x-3 sm:translate-x-8',
+  'translate-x-0',
+  '-translate-x-4 sm:-translate-x-10',
+  '-translate-x-6 sm:-translate-x-14',
+  '-translate-x-3 sm:-translate-x-8',
+];
 
 export function LearningPath({
   tree,
@@ -133,44 +142,82 @@ export function LearningPath({
           <div className="h-0.5 flex-1 bg-slate-200" />
         </div>
 
-        {/* Duolingo-style winding lesson path with floating module visual beside the lessons */}
-        <div className="relative mx-auto flex max-w-xl flex-col items-center gap-8 py-2">
-          {showVisual && (
-            <div
-              className={`pointer-events-none flex flex-col items-center gap-1.5 sm:absolute sm:top-1/2 sm:-translate-y-1/2 ${
-                side === 'right' ? 'sm:right-2' : 'sm:left-2'
-              }`}
-            >
-              <ModuleVisual
-                emoji={mod.emoji}
-                illustrationKey={mod.illustration_key}
-                imageUrl={mod.image_url}
-                title={mod.title}
-                size="xl"
-                className="transition-transform duration-300"
-              />
-            </div>
-          )}
+        {/* Duolingo-style winding lesson path with module visual ALWAYS beside lessons (mobile-first!) */}
+        {showVisual ? (
+          <div
+            className={`mx-auto grid max-w-xl items-center gap-2 py-2 sm:gap-4 ${
+              side === 'right'
+                ? 'grid-cols-[minmax(0,1fr)_88px] sm:grid-cols-[minmax(0,1fr)_124px]'
+                : 'grid-cols-[88px_minmax(0,1fr)] sm:grid-cols-[124px_minmax(0,1fr)]'
+            }`}
+          >
+            {side === 'left' && (
+              <div className="flex justify-center self-center">
+                <ModuleVisual
+                  emoji={mod.emoji}
+                  illustrationKey={mod.illustration_key}
+                  imageUrl={mod.image_url}
+                  title={mod.title}
+                  size="lg"
+                />
+              </div>
+            )}
 
-          {mod.lessons.map((lesson) => {
-            const offset = WINDING_OFFSETS[globalNodeIdx % WINDING_OFFSETS.length];
-            globalNodeIdx += 1;
-            const pr = progressMap[lesson.id];
-            const status = pr?.status ?? 'not_started';
-            return (
-              <LessonNode
-                key={lesson.id}
-                lesson={lesson}
-                status={status}
-                isRecommended={recommendedLessonId === lesson.id}
-                offsetClass={offset}
-                isDownloaded={downloadedIds.has(lesson.id)}
-                onStart={onStartLesson}
-                onToggleDownload={onToggleDownload}
-              />
-            );
-          })}
-        </div>
+            <div className="flex flex-col items-center gap-7 sm:gap-8">
+              {mod.lessons.map((lesson) => {
+                const offset = WINDING_OFFSETS[globalNodeIdx % WINDING_OFFSETS.length];
+                globalNodeIdx += 1;
+                const pr = progressMap[lesson.id];
+                const status = pr?.status ?? 'not_started';
+                return (
+                  <LessonNode
+                    key={lesson.id}
+                    lesson={lesson}
+                    status={status}
+                    isRecommended={recommendedLessonId === lesson.id}
+                    offsetClass={offset}
+                    isDownloaded={downloadedIds.has(lesson.id)}
+                    onStart={onStartLesson}
+                    onToggleDownload={onToggleDownload}
+                  />
+                );
+              })}
+            </div>
+
+            {side === 'right' && (
+              <div className="flex justify-center self-center">
+                <ModuleVisual
+                  emoji={mod.emoji}
+                  illustrationKey={mod.illustration_key}
+                  imageUrl={mod.image_url}
+                  title={mod.title}
+                  size="lg"
+                />
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="relative mx-auto flex max-w-xl flex-col items-center gap-7 py-2 sm:gap-8">
+            {mod.lessons.map((lesson) => {
+              const offset = WINDING_OFFSETS[globalNodeIdx % WINDING_OFFSETS.length];
+              globalNodeIdx += 1;
+              const pr = progressMap[lesson.id];
+              const status = pr?.status ?? 'not_started';
+              return (
+                <LessonNode
+                  key={lesson.id}
+                  lesson={lesson}
+                  status={status}
+                  isRecommended={recommendedLessonId === lesson.id}
+                  offsetClass={offset}
+                  isDownloaded={downloadedIds.has(lesson.id)}
+                  onStart={onStartLesson}
+                  onToggleDownload={onToggleDownload}
+                />
+              );
+            })}
+          </div>
+        )}
       </div>
     );
   };

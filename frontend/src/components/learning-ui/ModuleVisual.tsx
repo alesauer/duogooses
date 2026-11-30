@@ -288,8 +288,8 @@ export interface ModuleVisualProps {
 const SIZE_CLASSES: Record<NonNullable<ModuleVisualProps['size']>, { box: string; emoji: string }> = {
   sm: { box: 'h-9 w-9 rounded-xl', emoji: 'text-xl' },
   md: { box: 'h-14 w-14 rounded-2xl', emoji: 'text-3xl' },
-  lg: { box: 'h-24 w-24 rounded-3xl', emoji: 'text-5xl' },
-  xl: { box: 'h-28 w-28 rounded-3xl', emoji: 'text-6xl' },
+  lg: { box: 'h-20 w-20 sm:h-28 sm:w-28 rounded-3xl', emoji: 'text-4xl sm:text-5xl' },
+  xl: { box: 'h-24 w-24 sm:h-28 sm:w-28 rounded-3xl', emoji: 'text-5xl sm:text-6xl' },
 };
 
 export function hasModuleVisual(mod: {
