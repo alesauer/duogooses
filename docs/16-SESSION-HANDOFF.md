@@ -1,8 +1,17 @@
 # Session Handoff
 
-Data: 2026-12-01 (Evolução Completa do Módulo de Administração SaaS — Mobile First)
+Data: 2026-12-01 (Auditoria e Blindagem Multi-Tenant: Instituições, Professores e Alunos)
 
 ## Estado Atual (CONFIRMADO)
+
+- **Auditoria & Blindagem End-to-End Multi-Tenant (Tenants, Instituições, Professores e Alunos) — CONFIRMADO**:
+  - **Instituições suspensas/arquivadas bloqueiam acesso operacional**: `load_access_context` (`backend/app/core/security.py`) exclui orgs inativas de `ctx.org_roles` (alunos/professores recebem `403` imediatamente e recuperam acesso ao reativar, preservando dados), mantendo `ctx.managed_org_ids` para `org_admin` inspecionar/auditar sua org em `/admin/organizations`. Usuários com `status == "suspended"` recebem `401` imediato.
+  - **Isolamento global + auto-vinculação de tenant**: usuários institucionais (não-`platform_admin`) não podem editar/publicar conteúdo global (`organization_id=None`); criação/importação de cursos e disciplinas sem `organization_id` vincula automaticamente à instituição do autor (`content/routes.py` + `CoursesCatalogView.tsx`).
+  - **Vínculo docente efetivo (`DegreeProgramTeacher`/`SubjectTeacher`)**: `ensure_teacher_can_edit_subject` (`content/service.py`) aplicado a todas as rotas de autoria de disciplina, competências, unidades, trilhas, módulos, lições, atividades e revisão editorial.
+  - **Analytics zero-leak (`analytics/routes.py`)**: corrigido vazamento em tenants com 0 alunos/0 atividades/0 lições (tentativas, tendência, maestria e conclusões retornam estritamente zeros).
+  - **Gestão completa de vínculos na UI & API**: `DELETE /api/v1/organizations/<org_id>/members/<user_id>` + edição de instituições/papéis/cursos no `AdminUsersView.tsx` + vincular/desvincular membro na aba Usuários do `AdminOrganizationsView.tsx`.
+  - **Qualidade verificada**: Backend `ruff` limpo + `pytest` **`28/28`** (`duogooses_test`); Frontend `tsc --noEmit`, `eslint` (0 erros), Vitest **`30/30`** e build PWA no Docker (`http://localhost:3080`) com 100% dos dados em `duogooses` preservados.
+  - **Contas locais de teste no banco `duogooses`**: `admin@duogooses.edu.br` (`AdminDemo123!`, `platform_admin`), `gestor@duogooses.edu.br` (`GestorDemo123!`, `org_admin`), `prof@duogooses.edu.br` (`ProfDemo123!`, `teacher`) e `aluno@duogooses.edu.br` (`AlunoDemo123!`, `student`).
 
 - **Módulo de Administração SaaS Completo (`/admin/*` + `backend/app/modules/admin/`) — CONFIRMADO**:
   - **Migration `0010_admin_platform_evolution.py`**: aditiva e reversível (aplicada no banco preservado `duogooses`), adicionando `users.status/last_login_at`, metadados/status em `organizations`, `user_invites`, `gamification_settings`, `platform_settings`, `integration_configs` e `commercial_product_mappings` (Kiwify-ready).

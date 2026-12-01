@@ -108,7 +108,7 @@ export function CoursesCatalogView({
     setCode('');
     setDescription('');
     setImageUrl('');
-    setOrgId('');
+    setOrgId(orgs.length === 1 ? orgs[0].id : '');
     setStatus(canPublish ? 'published' : 'draft');
     setModalOpen(true);
   };

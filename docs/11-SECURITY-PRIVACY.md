@@ -54,6 +54,13 @@ Um usuário pode possuir **papéis globais** (`user_roles`) e/ou **papéis por o
 | **Alterar papéis globais** (`PATCH /admin/users/<id>/roles`) | Sim | Não | Não | Não |
 
 > **Regra de validação**: as verificações no frontend (`isAuthorUser`, `isAdminPublisher` em `frontend/src/stores/authStore.ts`) servem apenas para UX/navegação; toda autorização é revalidada obrigatoriamente no backend (`@require_auth`, `@require_roles` e métodos de `UserAccessContext`).
+>
+> **Invariantes multi-tenant (CONFIRMADO)**:
+> - Instituições suspensas ou arquivadas (`is_active=False` ou `status != "active"`) têm o acesso operacional imediatamente bloqueado para alunos e professores (`ctx.org_roles`), sem exclusão de dados; o `org_admin` mantém acesso gerencial (`ctx.managed_org_ids`) para auditoria/acompanhamento.
+> - Usuários vinculados a instituições (não-`platform_admin`) não podem criar, editar ou publicar conteúdo global (`organization_id=None`).
+> - Quando professores são explicitamente atribuídos a um curso (`DegreeProgramTeacher`) ou disciplina (`SubjectTeacher`), apenas docentes vinculados, o criador ou administradores podem editar o conteúdo (`ensure_teacher_can_edit_subject`).
+> - Relatórios de analytics (`GET /api/v1/analytics/overview`) garantem zero vazamento em tenants sem alunos, lições ou atividades.
+> - Desvinculação de membro (`DELETE /api/v1/organizations/<org_id>/members/<user_id>`) revoga imediatamente o acesso do usuário aos conteúdos daquela instituição e gera evento de auditoria.
 
 ## Dados
 - Minimização e finalidade explícita.

@@ -477,6 +477,23 @@ export const api = {
   listOrganizations: () => apiFetch<{ items: Organization[] }>('/organizations?per_page=50'),
   createOrganization: (body: { name: string; description?: string; timezone?: string }) =>
     apiFetch<Organization>('/organizations', { method: 'POST', body }),
+  addOrgMember: (
+    orgId: string,
+    body: { email?: string; user_id?: string; role: 'org_admin' | 'teacher' | 'student' },
+  ) =>
+    apiFetch<{
+      membership_id: string;
+      organization_id: string;
+      user_id: string;
+      email: string;
+      full_name: string;
+      role: string;
+      status: string;
+    }>(`/organizations/${orgId}/members`, { method: 'POST', body }),
+  removeOrgMember: (orgId: string, userId: string) =>
+    apiFetch<{ message: string }>(`/organizations/${orgId}/members/${userId}`, {
+      method: 'DELETE',
+    }),
   listClasses: (orgId: string) => apiFetch<{ items: ClassRoom[] }>(`/organizations/${orgId}/classes`),
   createClass: (orgId: string, body: { name: string; code: string; term?: string }) =>
     apiFetch<ClassRoom>(`/organizations/${orgId}/classes`, { method: 'POST', body }),

@@ -273,3 +273,200 @@ def test_admin_dashboard_gamification_settings_integrations_and_audit(client, au
     assert len(aud_items) >= 2
     assert all(item["category"] == "gamification" for item in aud_items)
     assert aud_items[0]["actor_name"] == "Admin Gamificacao"
+
+
+def test_multi_tenant_hardening_suspended_org_teacher_binding_analytics_and_member_unlink(
+    client, auth_helpers
+):
+    """End-to-end verification of multi-tenant, institution, teacher and student linkages."""
+    padmin = auth_helpers.register("padmin.mt@uni.edu.br", full_name="Platform Admin MT")
+    org_admin = auth_helpers.register("gestor.mt@uni.edu.br", full_name="Gestor MT")
+    teacher_a = auth_helpers.register("profa.mt@uni.edu.br", full_name="Prof A MT")
+    teacher_b = auth_helpers.register("profb.mt@uni.edu.br", full_name="Prof B MT")
+    student = auth_helpers.register("aluno.mt@uni.edu.br", full_name="Aluno MT")
+
+    auth_helpers.set_global_roles(padmin["user"]["id"], ["platform_admin"])
+    auth_helpers.set_global_roles(org_admin["user"]["id"], ["org_admin"])
+    auth_helpers.set_global_roles(teacher_a["user"]["id"], ["teacher"])
+    auth_helpers.set_global_roles(teacher_b["user"]["id"], ["teacher"])
+
+    hp = auth_helpers.auth_headers(padmin["access_token"])
+    hoa = auth_helpers.auth_headers(org_admin["access_token"])
+    hta = auth_helpers.auth_headers(teacher_a["access_token"])
+    htb = auth_helpers.auth_headers(teacher_b["access_token"])
+    hs = auth_helpers.auth_headers(student["access_token"])
+
+    # Create 2 institutions: Org 1 (active) & Org 2 (empty for analytics zero-leak test)
+    org1_res = client.post(
+        "/api/v1/admin/organizations",
+        headers=hp,
+        json={"name": "Universidade Tenant Um", "identifier": "UT-01"},
+    )
+    assert org1_res.status_code == 201
+    org1_id = org1_res.get_json()["id"]
+
+    org2_res = client.post(
+        "/api/v1/admin/organizations",
+        headers=hp,
+        json={"name": "Universidade Vazia", "identifier": "UT-02"},
+    )
+    assert org2_res.status_code == 201
+    org2_id = org2_res.get_json()["id"]
+
+    # Bind memberships to Org 1
+    for email, role in [
+        ("gestor.mt@uni.edu.br", "org_admin"),
+        ("profa.mt@uni.edu.br", "teacher"),
+        ("profb.mt@uni.edu.br", "teacher"),
+        ("aluno.mt@uni.edu.br", "student"),
+    ]:
+        m = client.post(
+            f"/api/v1/organizations/{org1_id}/members",
+            headers=hp,
+            json={"email": email, "role": role},
+        )
+        assert m.status_code == 201
+
+    # 1. Auto-bind organization_id when org_admin creates a course/subject omitting organization_id
+    dp_res = client.post(
+        "/api/v1/builder/degree-programs",
+        headers=hoa,
+        json={"code": "SIS-MT", "title": "Sistemas Tenant 1", "status": "published"},
+    )
+    assert dp_res.status_code == 201
+    dp_data = dp_res.get_json()
+    assert dp_data["organization_id"] == org1_id
+    dp_id = dp_data["id"]
+
+    subj_res = client.post(
+        "/api/v1/builder/subjects",
+        headers=hoa,
+        json={
+            "degree_program_id": dp_id,
+            "code": "ALG-MT",
+            "title": "Algoritmos Tenant 1",
+            "status": "published",
+        },
+    )
+    assert subj_res.status_code == 201
+    subj_data = subj_res.get_json()
+    assert subj_data["organization_id"] == org1_id
+    subj_id = subj_data["id"]
+
+    # 2. Institutional author CANNOT edit a global (organization_id=None) subject
+    global_subj = client.post(
+        "/api/v1/builder/subjects",
+        headers=hp,
+        json={"code": "GLOB-MT", "title": "Disciplina Global", "status": "published"},
+    )
+    assert global_subj.status_code == 201
+    global_subj_id = global_subj.get_json()["id"]
+    assert (
+        client.patch(
+            f"/api/v1/builder/subjects/{global_subj_id}",
+            headers=hoa,
+            json={"title": "Tentativa Global"},
+        ).status_code
+        == 403
+    )
+
+    # 3. Assign Teacher A explicitly to Course 1 -> Teacher A can edit, Teacher B gets 403
+    assign_res = client.patch(
+        f"/api/v1/admin/users/{teacher_a['user']['id']}",
+        headers=hoa,
+        json={"course_ids": [dp_id]},
+    )
+    assert assign_res.status_code == 200
+
+    assert (
+        client.patch(
+            f"/api/v1/builder/subjects/{subj_id}",
+            headers=hta,
+            json={"title": "Algoritmos Editado Prof A"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"/api/v1/builder/subjects/{subj_id}",
+            headers=htb,
+            json={"title": "Tentativa Prof B"},
+        ).status_code
+        == 403
+    )
+    # Also blocked on nested module creation for Teacher B
+    assert (
+        client.post(
+            f"/api/v1/builder/subjects/{subj_id}/modules",
+            headers=htb,
+            json={"title": "Modulo Nao Autorizado"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/builder/subjects/{subj_id}/modules",
+            headers=hta,
+            json={"title": "Modulo Autorizado Prof A"},
+        ).status_code
+        == 201
+    )
+
+    # 4. Publish Org 1 subject -> Student can view it while Org 1 is active
+    pub_res = client.post(f"/api/v1/content/subject/{subj_id}/publish", headers=hoa)
+    assert pub_res.status_code == 200
+    assert client.get(f"/api/v1/subjects/{subj_id}", headers=hs).status_code == 200
+
+    # Suspend Org 1 -> operational access blocked for student & teacher_a,
+    # while org_admin can still inspect Org 1 detail in /admin/organizations/<id>
+    susp = client.post(
+        f"/api/v1/admin/organizations/{org1_id}/status",
+        headers=hp,
+        json={"status": "suspended"},
+    )
+    assert susp.status_code == 200
+
+    assert client.get(f"/api/v1/subjects/{subj_id}", headers=hs).status_code == 403
+    assert (
+        client.patch(
+            f"/api/v1/builder/subjects/{subj_id}",
+            headers=hta,
+            json={"title": "Bloqueado Suspensa"},
+        ).status_code
+        == 403
+    )
+    assert client.get(f"/api/v1/admin/organizations/{org1_id}", headers=hoa).status_code == 200
+
+    # Reactivate Org 1 -> student & teacher_a immediately regain access (data preserved)
+    react = client.post(
+        f"/api/v1/admin/organizations/{org1_id}/status",
+        headers=hp,
+        json={"status": "active"},
+    )
+    assert react.status_code == 200
+    assert client.get(f"/api/v1/subjects/{subj_id}", headers=hs).status_code == 200
+
+    # 5. Analytics overview for empty Org 2 returns strictly zeros (no cross-scope leakage)
+    an_empty = client.get(f"/api/v1/analytics/overview?organization_id={org2_id}", headers=hp)
+    assert an_empty.status_code == 200
+    an_data = an_empty.get_json()
+    assert an_data["kpis"]["attempts_14d"] == 0
+    assert an_data["kpis"]["active_learners_14d"] == 0
+    assert an_data["kpis"]["completed_lessons_total"] == 0
+    assert an_data["competency_mastery"] == []
+    assert an_data["daily_trend"] == []
+
+    # 6. Member unlink: org_admin cannot unlink self, CAN unlink student -> loses access
+    assert (
+        client.delete(
+            f"/api/v1/organizations/{org1_id}/members/{org_admin['user']['id']}",
+            headers=hoa,
+        ).status_code
+        == 400
+    )
+    unlink = client.delete(
+        f"/api/v1/organizations/{org1_id}/members/{student['user']['id']}",
+        headers=hoa,
+    )
+    assert unlink.status_code == 200
+    assert client.get(f"/api/v1/subjects/{subj_id}", headers=hs).status_code == 403

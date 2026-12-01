@@ -82,44 +82,55 @@ def analytics_overview():
         )
 
     since_14d = utcnow() - timedelta(days=14)
-    attempt_filters = [Attempt.created_at >= since_14d]
-    if scoped_user_ids is not None:
-        attempt_filters.append(Attempt.user_id.in_(scoped_user_ids or [ctx.user_id]))
+    act_ids: list = []
     if lesson_ids:
         act_ids = list(
             db.session.scalars(select(Activity.id).where(Activity.lesson_id.in_(lesson_ids))).all()
         )
-        if act_ids:
-            attempt_filters.append(Attempt.activity_id.in_(act_ids))
 
-    total_attempts_14d = (
-        db.session.scalar(select(func.count(Attempt.id)).where(*attempt_filters)) or 0
-    )
-    correct_attempts_14d = (
-        db.session.scalar(
-            select(func.count(Attempt.id)).where(*attempt_filters, Attempt.is_correct.is_(True))
-        )
-        or 0
-    )
-    active_learners_14d = (
-        db.session.scalar(
-            select(func.count(func.distinct(Attempt.user_id))).where(*attempt_filters)
-        )
-        or 0
+    # Strict zero-leak guard: if tenant has no learners or no activities, metrics are strictly 0
+    empty_scope = (scoped_user_ids is not None and len(scoped_user_ids) == 0) or (
+        len(subject_ids) == 0 or len(act_ids) == 0
     )
 
-    # Daily trend over last 14 days
-    day_bucket = func.date_trunc("day", Attempt.created_at).label("day")
-    trend_rows = db.session.execute(
-        select(
-            day_bucket,
-            func.count(Attempt.id).label("attempts"),
-            func.sum(case((Attempt.is_correct.is_(True), 1), else_=0)).label("correct"),
+    if empty_scope:
+        total_attempts_14d = 0
+        correct_attempts_14d = 0
+        active_learners_14d = 0
+        trend_rows = []
+    else:
+        attempt_filters = [Attempt.created_at >= since_14d, Attempt.activity_id.in_(act_ids)]
+        if scoped_user_ids is not None:
+            attempt_filters.append(Attempt.user_id.in_(scoped_user_ids))
+
+        total_attempts_14d = (
+            db.session.scalar(select(func.count(Attempt.id)).where(*attempt_filters)) or 0
         )
-        .where(*attempt_filters)
-        .group_by(day_bucket)
-        .order_by(day_bucket.asc())
-    ).all()
+        correct_attempts_14d = (
+            db.session.scalar(
+                select(func.count(Attempt.id)).where(*attempt_filters, Attempt.is_correct.is_(True))
+            )
+            or 0
+        )
+        active_learners_14d = (
+            db.session.scalar(
+                select(func.count(func.distinct(Attempt.user_id))).where(*attempt_filters)
+            )
+            or 0
+        )
+
+        # Daily trend over last 14 days
+        day_bucket = func.date_trunc("day", Attempt.created_at).label("day")
+        trend_rows = db.session.execute(
+            select(
+                day_bucket,
+                func.count(Attempt.id).label("attempts"),
+                func.sum(case((Attempt.is_correct.is_(True), 1), else_=0)).label("correct"),
+            )
+            .where(*attempt_filters)
+            .group_by(day_bucket)
+            .order_by(day_bucket.asc())
+        ).all()
     daily_trend = [
         {
             "date": row.day.strftime("%Y-%m-%d") if row.day else "",
@@ -133,34 +144,36 @@ def analytics_overview():
     ]
 
     # Competency mastery averages
-    mastery_q = (
-        select(
-            Competency.id,
-            Competency.code,
-            Competency.name,
-            func.avg(MasteryRecord.mastery_score).label("avg_score"),
-            func.count(MasteryRecord.id).label("learners"),
+    if not subject_ids or (scoped_user_ids is not None and len(scoped_user_ids) == 0):
+        competency_mastery = []
+    else:
+        mastery_q = (
+            select(
+                Competency.id,
+                Competency.code,
+                Competency.name,
+                func.avg(MasteryRecord.mastery_score).label("avg_score"),
+                func.count(MasteryRecord.id).label("learners"),
+            )
+            .join(MasteryRecord, MasteryRecord.competency_id == Competency.id)
+            .where(Competency.subject_id.in_(subject_ids))
+            .group_by(Competency.id, Competency.code, Competency.name)
+            .order_by(func.avg(MasteryRecord.mastery_score).asc())
+            .limit(10)
         )
-        .join(MasteryRecord, MasteryRecord.competency_id == Competency.id)
-        .group_by(Competency.id, Competency.code, Competency.name)
-        .order_by(func.avg(MasteryRecord.mastery_score).asc())
-        .limit(10)
-    )
-    if subject_ids:
-        mastery_q = mastery_q.where(Competency.subject_id.in_(subject_ids))
-    if scoped_user_ids is not None:
-        mastery_q = mastery_q.where(MasteryRecord.user_id.in_(scoped_user_ids or [ctx.user_id]))
+        if scoped_user_ids is not None:
+            mastery_q = mastery_q.where(MasteryRecord.user_id.in_(scoped_user_ids))
 
-    competency_mastery = [
-        {
-            "competency_id": str(r.id),
-            "code": r.code,
-            "name": r.name,
-            "avg_mastery_pct": round(float(r.avg_score or 0.0) * 100.0, 1),
-            "learners_count": int(r.learners or 0),
-        }
-        for r in db.session.execute(mastery_q).all()
-    ]
+        competency_mastery = [
+            {
+                "competency_id": str(r.id),
+                "code": r.code,
+                "name": r.name,
+                "avg_mastery_pct": round(float(r.avg_score or 0.0) * 100.0, 1),
+                "learners_count": int(r.learners or 0),
+            }
+            for r in db.session.execute(mastery_q).all()
+        ]
 
     # Editorial review queue (lessons awaiting review)
     review_queue = []
@@ -182,12 +195,16 @@ def analytics_overview():
         ]
 
     # Completions count
-    comp_q = select(func.count(ProgressRecord.id)).where(ProgressRecord.status == "completed")
-    if lesson_ids:
-        comp_q = comp_q.where(ProgressRecord.lesson_id.in_(lesson_ids))
-    if scoped_user_ids is not None:
-        comp_q = comp_q.where(ProgressRecord.user_id.in_(scoped_user_ids or [ctx.user_id]))
-    completed_lessons_count = db.session.scalar(comp_q) or 0
+    if not lesson_ids or (scoped_user_ids is not None and len(scoped_user_ids) == 0):
+        completed_lessons_count = 0
+    else:
+        comp_q = select(func.count(ProgressRecord.id)).where(
+            ProgressRecord.status == "completed",
+            ProgressRecord.lesson_id.in_(lesson_ids),
+        )
+        if scoped_user_ids is not None:
+            comp_q = comp_q.where(ProgressRecord.user_id.in_(scoped_user_ids))
+        completed_lessons_count = db.session.scalar(comp_q) or 0
 
     return jsonify(
         {

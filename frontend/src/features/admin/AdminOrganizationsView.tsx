@@ -12,6 +12,8 @@ import {
   Plus,
   Save,
   Search,
+  Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { api } from '@/api/endpoints';
@@ -25,6 +27,12 @@ const ORG_STATUS: Record<string, { label: string; tone: 'brand' | 'gold' | 'neut
   active: { label: 'Ativa', tone: 'brand' },
   suspended: { label: 'Suspensa', tone: 'gold' },
   archived: { label: 'Arquivada', tone: 'neutral' },
+};
+
+const MEMBER_ROLE_LABELS: Record<string, string> = {
+  org_admin: 'Admin Inst.',
+  teacher: 'Professor',
+  student: 'Estudante',
 };
 
 const AVATAR_COLORS = [
@@ -87,6 +95,10 @@ export function AdminOrganizationsView() {
 
   // Settings tab edit form
   const [editForm, setEditForm] = useState<typeof form | null>(null);
+
+  // Member link form (inside detailTab === 'users')
+  const [memberEmail, setMemberEmail] = useState('');
+  const [memberRole, setMemberRole] = useState<'student' | 'teacher' | 'org_admin'>('student');
 
   const { data: listData, isLoading } = useQuery({
     queryKey: ['admin', 'organizations', { page, search, statusFilter }],
@@ -202,6 +214,46 @@ export function AdminOrganizationsView() {
       setFeedback({ kind: 'ok', text: 'Configurações da instituição salvas com sucesso.' });
     } catch (err) {
       setFeedback({ kind: 'err', text: errMsg(err, 'Erro ao salvar instituição.') });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedOrgId || !memberEmail.trim()) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.addOrgMember(selectedOrgId, {
+        email: memberEmail.trim().toLowerCase(),
+        role: memberRole,
+      });
+      setMemberEmail('');
+      invalidate();
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+      setFeedback({ kind: 'ok', text: 'Membro vinculado à instituição com sucesso.' });
+    } catch (err) {
+      setFeedback({ kind: 'err', text: errMsg(err, 'Erro ao vincular membro.') });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveMember = async (userId: string, fullName: string) => {
+    if (!selectedOrgId) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await api.removeOrgMember(selectedOrgId, userId);
+      invalidate();
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+      setFeedback({
+        kind: 'ok',
+        text: `Vínculo de ${fullName} removido desta instituição.`,
+      });
+    } catch (err) {
+      setFeedback({ kind: 'err', text: errMsg(err, 'Erro ao remover vínculo.') });
     } finally {
       setBusy(false);
     }
@@ -388,6 +440,45 @@ export function AdminOrganizationsView() {
 
             {detailTab === 'users' && (
               <div className="space-y-4">
+                <Card className="space-y-3 p-4">
+                  <div>
+                    <h3 className="flex items-center gap-1.5 text-sm font-black text-slate-900">
+                      <UserPlus className="h-4 w-4 text-[#58CC02]" aria-hidden="true" />
+                      Vincular usuário existente à instituição
+                    </h3>
+                    <p className="text-xs font-semibold text-slate-500">
+                      Informe o e-mail de uma conta cadastrada e defina o papel nesta instituição.
+                    </p>
+                  </div>
+                  <form
+                    onSubmit={handleAddMember}
+                    className="grid grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_170px_auto]"
+                  >
+                    <Input
+                      type="email"
+                      value={memberEmail}
+                      onChange={(e) => setMemberEmail(e.target.value)}
+                      placeholder="usuario@instituicao.edu.br"
+                      required
+                    />
+                    <select
+                      aria-label="Papel do membro na instituição"
+                      value={memberRole}
+                      onChange={(e) =>
+                        setMemberRole(e.target.value as 'student' | 'teacher' | 'org_admin')
+                      }
+                      className="min-h-11 rounded-2xl border-2 border-slate-200 bg-slate-50 px-3 text-xs font-bold text-slate-800"
+                    >
+                      <option value="student">Estudante</option>
+                      <option value="teacher">Professor</option>
+                      <option value="org_admin">Admin Inst.</option>
+                    </select>
+                    <Button type="submit" variant="brand" size="sm" disabled={busy}>
+                      Vincular
+                    </Button>
+                  </form>
+                </Card>
+
                 <Card className="space-y-2.5 p-4">
                   <h3 className="text-sm font-black text-slate-900">Membros vinculados</h3>
                   {detail.users.length === 0 ? (
@@ -395,21 +486,40 @@ export function AdminOrganizationsView() {
                       Nenhum membro vinculado ainda.
                     </p>
                   ) : (
-                    detail.users.map((u) => (
-                      <div
-                        key={u.user_id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 p-3 text-xs"
-                      >
-                        <div>
-                          <p className="font-black text-slate-900">{u.full_name}</p>
-                          <p className="font-semibold text-slate-500">{u.email}</p>
+                    detail.users.map((u) => {
+                      const isSelfNonPlatform = !canCreate && u.user_id === user?.id;
+                      return (
+                        <div
+                          key={u.user_id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 p-3 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-black text-slate-900">{u.full_name}</p>
+                            <p className="truncate font-semibold text-slate-500">{u.email}</p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge tone="sky">{MEMBER_ROLE_LABELS[u.role] ?? u.role}</Badge>
+                            <Badge tone={u.status === 'active' ? 'brand' : 'gold'}>
+                              {u.status === 'active' ? 'Ativo' : u.status}
+                            </Badge>
+                            {!isSelfNonPlatform && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                disabled={busy}
+                                aria-label={`Desvincular ${u.full_name}`}
+                                onClick={() => void handleRemoveMember(u.user_id, u.full_name)}
+                                className="text-rose-600 hover:bg-rose-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span className="hidden sm:inline">Desvincular</span>
+                              </Button>
+                            )}
+                          </div>
                         </div>
-                        <div className="flex gap-1.5">
-                          <Badge tone="sky">{u.role}</Badge>
-                          <Badge tone={u.status === 'active' ? 'brand' : 'gold'}>{u.status}</Badge>
-                        </div>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </Card>
                 {detail.pending_invites.length > 0 && (

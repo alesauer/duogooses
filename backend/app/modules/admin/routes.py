@@ -97,7 +97,7 @@ def _validate_http_url(value: str | None) -> str:
 def _managed_org_ids(ctx) -> set[uuid.UUID]:
     if ctx.is_platform_admin:
         return set()
-    return {oid for oid, role in ctx.org_roles.items() if role == ROLE_ORG_ADMIN}
+    return ctx.managed_org_ids
 
 
 def _assert_can_manage_user(ctx, target: User) -> set[uuid.UUID]:

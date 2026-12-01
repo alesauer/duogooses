@@ -91,6 +91,15 @@ export function AdminUsersView() {
   const [editMode, setEditMode] = useState(false);
   const [editName, setEditName] = useState('');
   const [editGlobalRoles, setEditGlobalRoles] = useState<RoleSlug[]>([]);
+  const [editMemberships, setEditMemberships] = useState<
+    Array<{
+      organization_id: string;
+      role: 'org_admin' | 'teacher' | 'student';
+      status: 'active' | 'suspended';
+    }>
+  >([]);
+  const [editCourseIds, setEditCourseIds] = useState<string[]>([]);
+  const [addOrgId, setAddOrgId] = useState('');
   const [actionBusy, setActionBusy] = useState(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
 
@@ -142,6 +151,8 @@ export function AdminUsersView() {
   const invalidateUsers = () => {
     void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
     void queryClient.invalidateQueries({ queryKey: ['admin', 'dashboard'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin', 'organizations'] });
+    void queryClient.invalidateQueries({ queryKey: ['admin', 'organization-detail'] });
     if (selectedUserId) {
       void queryClient.invalidateQueries({ queryKey: ['admin', 'user-detail', selectedUserId] });
     }
@@ -258,10 +269,12 @@ export function AdminUsersView() {
       await api.adminUpdateUser(userDetail.id, {
         full_name: editName.trim(),
         ...(canManagePlatform ? { global_roles: editGlobalRoles } : {}),
+        memberships: editMemberships,
+        course_ids: editCourseIds,
       });
       invalidateUsers();
       setEditMode(false);
-      setActionMsg('Dados do usuário atualizados com sucesso.');
+      setActionMsg('Dados, vínculos institucionais e cursos atualizados com sucesso.');
     } catch (err) {
       setActionMsg(getErrMsg(err, 'Erro ao salvar alterações.'));
     } finally {
@@ -1060,6 +1073,162 @@ export function AdminUsersView() {
                       </div>
                     )}
 
+                    {/* Multi-tenant institutional memberships */}
+                    <div className="space-y-2 border-t border-slate-100 pt-3">
+                      <span className="text-xs font-extrabold uppercase text-slate-600">
+                        Instituições &amp; papéis por instituição
+                      </span>
+                      {editMemberships.length === 0 ? (
+                        <p className="text-xs font-semibold text-slate-500">
+                          Sem instituição vinculada.
+                        </p>
+                      ) : (
+                        <div className="space-y-2">
+                          {editMemberships.map((m) => {
+                            const orgName =
+                              orgOptions.find((o) => o.id === m.organization_id)?.name ??
+                              userDetail.organizations.find(
+                                (o) => o.organization_id === m.organization_id,
+                              )?.organization_name ??
+                              'Instituição';
+                            return (
+                              <div
+                                key={m.organization_id}
+                                className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 sm:flex-row sm:items-center sm:justify-between"
+                              >
+                                <span className="truncate text-xs font-black text-slate-800">
+                                  {orgName}
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                  <select
+                                    aria-label={`Papel em ${orgName}`}
+                                    value={m.role}
+                                    onChange={(e) =>
+                                      setEditMemberships((prev) =>
+                                        prev.map((row) =>
+                                          row.organization_id === m.organization_id
+                                            ? {
+                                                ...row,
+                                                role: e.target.value as
+                                                  | 'org_admin'
+                                                  | 'teacher'
+                                                  | 'student',
+                                              }
+                                            : row,
+                                        ),
+                                      )
+                                    }
+                                    className="min-h-9 rounded-xl border border-slate-200 bg-white px-2 text-xs font-bold text-slate-800"
+                                  >
+                                    <option value="student">Estudante</option>
+                                    <option value="teacher">Professor</option>
+                                    <option value="org_admin">Admin Inst.</option>
+                                  </select>
+                                  {canManagePlatform && (
+                                    <button
+                                      type="button"
+                                      aria-label={`Remover vínculo com ${orgName}`}
+                                      onClick={() =>
+                                        setEditMemberships((prev) =>
+                                          prev.filter(
+                                            (row) => row.organization_id !== m.organization_id,
+                                          ),
+                                        )
+                                      }
+                                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {(() => {
+                        const availableOrgs = orgOptions.filter(
+                          (o) => !editMemberships.some((m) => m.organization_id === o.id),
+                        );
+                        if (availableOrgs.length === 0) return null;
+                        return (
+                          <div className="flex flex-col gap-2 sm:flex-row">
+                            <select
+                              aria-label="Adicionar instituição ao usuário"
+                              value={addOrgId}
+                              onChange={(e) => setAddOrgId(e.target.value)}
+                              className="min-h-10 flex-1 rounded-xl border-2 border-slate-200 bg-white px-2.5 text-xs font-bold text-slate-800"
+                            >
+                              <option value="">Selecionar instituição para vincular...</option>
+                              {availableOrgs.map((o) => (
+                                <option key={o.id} value={o.id}>
+                                  {o.name}
+                                </option>
+                              ))}
+                            </select>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={!addOrgId}
+                              onClick={() => {
+                                if (!addOrgId) return;
+                                setEditMemberships((prev) => [
+                                  ...prev,
+                                  {
+                                    organization_id: addOrgId,
+                                    role: 'student',
+                                    status: 'active',
+                                  },
+                                ]);
+                                setAddOrgId('');
+                              }}
+                            >
+                              <Plus className="h-3.5 w-3.5" /> Vincular
+                            </Button>
+                          </div>
+                        );
+                      })()}
+                    </div>
+
+                    {/* Linked courses for teacher/author scope */}
+                    {courseOptions.length > 0 && (
+                      <div className="space-y-2 border-t border-slate-100 pt-3">
+                        <span className="text-xs font-extrabold uppercase text-slate-600">
+                          Cursos vinculados (docência/autoria)
+                        </span>
+                        <div className="max-h-40 space-y-1.5 overflow-y-auto">
+                          {courseOptions.map((c) => {
+                            const checked = editCourseIds.includes(c.id);
+                            return (
+                              <label
+                                key={c.id}
+                                className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                              >
+                                <span className="truncate font-bold text-slate-800">
+                                  {c.title}{' '}
+                                  <span className="font-semibold text-slate-400">({c.code})</span>
+                                </span>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() =>
+                                    setEditCourseIds((prev) =>
+                                      prev.includes(c.id)
+                                        ? prev.filter((id) => id !== c.id)
+                                        : [...prev, c.id],
+                                    )
+                                  }
+                                  className="h-4 w-4 accent-[#58CC02]"
+                                />
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="flex justify-end gap-2">
                       <Button type="button" variant="ghost" size="sm" onClick={() => setEditMode(false)}>
                         Cancelar
@@ -1078,10 +1247,24 @@ export function AdminUsersView() {
                       onClick={() => {
                         setEditName(userDetail.full_name);
                         setEditGlobalRoles(userDetail.roles);
+                        const allowedOrgIds = new Set(orgOptions.map((o) => o.id));
+                        setEditMemberships(
+                          userDetail.organizations
+                            .filter((m) => canManagePlatform || allowedOrgIds.has(m.organization_id))
+                            .map((m) => ({
+                              organization_id: m.organization_id,
+                              role: m.role as 'org_admin' | 'teacher' | 'student',
+                              status: (m.status === 'suspended' ? 'suspended' : 'active') as
+                                | 'active'
+                                | 'suspended',
+                            })),
+                        );
+                        setEditCourseIds(userDetail.courses.map((c) => c.id));
+                        setAddOrgId('');
                         setEditMode(true);
                       }}
                     >
-                      Editar dados
+                      Editar dados e vínculos
                     </Button>
                     <Button
                       type="button"
@@ -1178,6 +1361,26 @@ export function AdminUsersView() {
                     </div>
                   )}
                 </div>
+
+                {/* Linked Courses */}
+                {userDetail.courses.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-extrabold uppercase text-slate-500">
+                      Cursos vinculados (docência)
+                    </p>
+                    <div className="space-y-1.5">
+                      {userDetail.courses.map((c) => (
+                        <div
+                          key={c.id}
+                          className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                        >
+                          <span className="truncate font-extrabold text-slate-800">{c.title}</span>
+                          <Badge tone="neutral">{c.code}</Badge>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Audit History */}
                 <div className="space-y-1.5">

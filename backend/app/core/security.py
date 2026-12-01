@@ -97,7 +97,10 @@ def ensure_system_roles():
 class UserAccessContext:
     user: Any
     global_roles: set[str] = field(default_factory=set)
+    # Active operational organization roles (excludes suspended/archived organizations)
     org_roles: dict[uuid.UUID, str] = field(default_factory=dict)
+    # All organization memberships including suspended orgs (for admin status/audit visibility)
+    all_org_roles: dict[uuid.UUID, str] = field(default_factory=dict)
 
     @property
     def user_id(self) -> uuid.UUID:
@@ -117,6 +120,10 @@ class UserAccessContext:
     def allowed_org_ids(self) -> set[uuid.UUID]:
         return set(self.org_roles.keys())
 
+    @property
+    def managed_org_ids(self) -> set[uuid.UUID]:
+        return {oid for oid, role in self.all_org_roles.items() if role == ROLE_ORG_ADMIN}
+
     def can_view_org(self, org_id: uuid.UUID | None) -> bool:
         if org_id is None or self.is_platform_admin:
             return True
@@ -125,12 +132,15 @@ class UserAccessContext:
     def can_manage_org(self, org_id: uuid.UUID) -> bool:
         if self.is_platform_admin:
             return True
-        return self.org_roles.get(org_id) == ROLE_ORG_ADMIN
+        return self.all_org_roles.get(org_id) == ROLE_ORG_ADMIN
 
     def can_author_in_org(self, org_id: uuid.UUID | None) -> bool:
         if self.is_platform_admin:
             return True
         if org_id is None:
+            # Institutional-only authors must author inside their own institution(s)
+            if self.all_org_roles and ROLE_PLATFORM_ADMIN not in self.global_roles:
+                return False
             return bool(self.global_roles & {ROLE_ORG_ADMIN, ROLE_TEACHER})
         return self.org_roles.get(org_id) in {ROLE_ORG_ADMIN, ROLE_TEACHER}
 
@@ -138,27 +148,48 @@ class UserAccessContext:
         if self.is_platform_admin:
             return True
         if org_id is None:
+            if self.all_org_roles and ROLE_PLATFORM_ADMIN not in self.global_roles:
+                return False
             return ROLE_ORG_ADMIN in self.global_roles
         return self.org_roles.get(org_id) == ROLE_ORG_ADMIN
 
 
 def load_access_context(user_id: uuid.UUID) -> UserAccessContext:
-    from app.modules.auth.models import User, UserRole
+    from app.modules.auth.models import OrganizationMembership, User, UserRole
 
     user = db.session.scalar(
         select(User)
         .options(
             selectinload(User.roles).selectinload(UserRole.role),
-            selectinload(User.memberships),
+            selectinload(User.memberships).selectinload(OrganizationMembership.organization),
         )
         .where(User.id == user_id)
     )
-    if user is None or not user.is_active or user.deleted_at is not None:
+    if (
+        user is None
+        or not user.is_active
+        or user.status == "suspended"
+        or user.deleted_at is not None
+    ):
         raise AppError("UNAUTHORIZED", "Usuário inativo ou inexistente.", 401)
 
     global_roles = {ur.role.slug for ur in user.roles if ur.role is not None}
-    org_roles = {m.organization_id: m.role for m in user.memberships if m.status == "active"}
-    ctx = UserAccessContext(user=user, global_roles=global_roles, org_roles=org_roles)
+    all_org_roles: dict[uuid.UUID, str] = {}
+    org_roles: dict[uuid.UUID, str] = {}
+    for m in user.memberships:
+        if m.status != "active":
+            continue
+        all_org_roles[m.organization_id] = m.role
+        org = m.organization
+        # Suspended or archived institutions block active operational access without deleting data
+        if org is None or (org.is_active and getattr(org, "status", "active") == "active"):
+            org_roles[m.organization_id] = m.role
+    ctx = UserAccessContext(
+        user=user,
+        global_roles=global_roles,
+        org_roles=org_roles,
+        all_org_roles=all_org_roles,
+    )
     g.current_user = user
     g.access_context = ctx
     return ctx

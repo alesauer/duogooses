@@ -63,6 +63,38 @@ def ensure_author_for_org(ctx: UserAccessContext, org_id: uuid.UUID | None) -> N
         )
 
 
+def ensure_teacher_can_edit_subject(ctx: UserAccessContext, subject: Subject) -> None:
+    """Enforces org scope AND explicit teacher binding (SubjectTeacher / DegreeProgramTeacher)."""
+    ensure_author_for_org(ctx, subject.organization_id)
+    if ctx.can_publish_in_org(subject.organization_id):
+        return
+    if subject.created_by_id == ctx.user_id:
+        return
+    from app.modules.content.models import DegreeProgramTeacher, SubjectTeacher
+
+    subj_teachers = set(
+        db.session.scalars(
+            select(SubjectTeacher.user_id).where(SubjectTeacher.subject_id == subject.id)
+        ).all()
+    )
+    course_teachers: set[uuid.UUID] = set()
+    if subject.degree_program_id is not None:
+        course_teachers = set(
+            db.session.scalars(
+                select(DegreeProgramTeacher.user_id).where(
+                    DegreeProgramTeacher.degree_program_id == subject.degree_program_id
+                )
+            ).all()
+        )
+    explicitly_assigned = subj_teachers | course_teachers
+    if explicitly_assigned and ctx.user_id not in explicitly_assigned:
+        raise AppError(
+            "FORBIDDEN",
+            "Apenas professores vinculados a este curso/disciplina ou admins podem editá-lo.",
+            403,
+        )
+
+
 def purge_activities_runtime_refs(activity_ids: list[uuid.UUID]) -> None:
     """Remove dependent runtime rows referencing Activity/ActivityVersion before deletion."""
     if not activity_ids:

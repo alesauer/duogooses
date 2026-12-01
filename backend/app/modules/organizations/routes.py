@@ -304,6 +304,44 @@ def add_member(org_id: str):
     ), 201
 
 
+@organizations_blp.route("/<org_id>/members/<user_id>", methods=["DELETE"])
+@require_auth
+def remove_member(org_id: str, user_id: str):
+    """Unlinks a user from an organization without deleting their global account."""
+    ctx = get_current_access()
+    organization_id = parse_uuid(org_id, "org_id")
+    target_uid = parse_uuid(user_id, "user_id")
+    if not ctx.can_manage_org(organization_id):
+        raise AppError("FORBIDDEN", "Apenas administradores da organização removem membros.", 403)
+    if target_uid == ctx.user_id and not ctx.is_platform_admin:
+        raise AppError(
+            "SELF_REMOVE_FORBIDDEN",
+            "Você não pode remover seu próprio vínculo de administrador desta instituição.",
+            400,
+        )
+
+    membership = db.session.scalar(
+        select(OrganizationMembership).where(
+            OrganizationMembership.organization_id == organization_id,
+            OrganizationMembership.user_id == target_uid,
+        )
+    )
+    if membership is None:
+        raise AppError("NOT_FOUND", "Vínculo organizacional não encontrado.", 404)
+
+    record_audit_log(
+        "organization.member_removed",
+        "organization_membership",
+        membership.id,
+        actor_user_id=ctx.user_id,
+        organization_id=organization_id,
+        metadata={"target_user_id": str(target_uid), "previous_role": membership.role},
+    )
+    db.session.delete(membership)
+    db.session.commit()
+    return jsonify({"message": "Vínculo removido da instituição."}), 200
+
+
 @organizations_blp.route("/<org_id>/classes", methods=["GET"])
 @require_auth
 def list_classes(org_id: str):

@@ -37,6 +37,7 @@ from app.modules.content.schemas import CreateActivityPayload, validate_activity
 from app.modules.content.service import (
     build_subject_tree,
     ensure_author_for_org,
+    ensure_teacher_can_edit_subject,
     export_subject_bundle,
     import_subject_bundle,
     publish_lesson_snapshot,
@@ -481,6 +482,12 @@ def builder_degree_programs():
     org_id = (
         parse_uuid(payload.organization_id, "organization_id") if payload.organization_id else None
     )
+    if org_id is None and not ctx.is_platform_admin:
+        author_orgs = [
+            oid for oid, role in ctx.org_roles.items() if role in {"org_admin", "teacher"}
+        ]
+        if len(author_orgs) == 1:
+            org_id = author_orgs[0]
     ensure_author_for_org(ctx, org_id)
     if payload.status == "published" and not ctx.can_publish_in_org(org_id):
         raise AppError("FORBIDDEN", "Apenas administradores podem publicar cursos.", 403)
@@ -536,7 +543,6 @@ def builder_subjects():
     org_id = (
         parse_uuid(payload.organization_id, "organization_id") if payload.organization_id else None
     )
-    ensure_author_for_org(ctx, org_id)
     dp_id = (
         parse_uuid(payload.degree_program_id, "degree_program_id")
         if payload.degree_program_id
@@ -546,16 +552,21 @@ def builder_subjects():
         dp = db.session.get(DegreeProgram, dp_id)
         if dp is None:
             raise AppError("NOT_FOUND", "Curso associado não encontrado.", 404)
-        ensure_author_for_org(ctx, dp.organization_id)
-        if dp.organization_id != org_id:
-            if org_id is None:
-                org_id = dp.organization_id
-            else:
-                raise AppError(
-                    "INVALID_COURSE_SCOPE",
-                    "A disciplina deve pertencer à mesma instituição do curso.",
-                    422,
-                )
+        if org_id is None:
+            org_id = dp.organization_id
+        elif dp.organization_id != org_id:
+            raise AppError(
+                "INVALID_COURSE_SCOPE",
+                "A disciplina deve pertencer à mesma instituição do curso.",
+                422,
+            )
+    if org_id is None and not ctx.is_platform_admin:
+        author_orgs = [
+            oid for oid, role in ctx.org_roles.items() if role in {"org_admin", "teacher"}
+        ]
+        if len(author_orgs) == 1:
+            org_id = author_orgs[0]
+    ensure_author_for_org(ctx, org_id)
 
     subject = Subject(
         organization_id=org_id,
@@ -592,7 +603,7 @@ def builder_subject_detail(subject_id: str):
     subject = db.session.get(Subject, sid)
     if subject is None:
         raise AppError("NOT_FOUND", "Disciplina não encontrada.", 404)
-    ensure_author_for_org(ctx, subject.organization_id)
+    ensure_teacher_can_edit_subject(ctx, subject)
 
     if request.method == "DELETE":
         if not ctx.can_publish_in_org(subject.organization_id):
@@ -660,7 +671,7 @@ def builder_create_competency():
     payload = CompetencyCreate.model_validate(request.get_json(silent=True) or {})
     sid = parse_uuid(payload.subject_id, "subject_id")
     subject, org_id = resolve_subject_org_id(sid)
-    ensure_author_for_org(ctx, org_id)
+    ensure_teacher_can_edit_subject(ctx, subject)
 
     comp = Competency(
         organization_id=org_id,
@@ -689,8 +700,8 @@ def builder_create_competency():
 def builder_create_unit(subject_id: str):
     ctx = get_current_access()
     sid = parse_uuid(subject_id, "subject_id")
-    subject, org_id = resolve_subject_org_id(sid)
-    ensure_author_for_org(ctx, org_id)
+    subject, _ = resolve_subject_org_id(sid)
+    ensure_teacher_can_edit_subject(ctx, subject)
 
     payload = ContainerCreate.model_validate(request.get_json(silent=True) or {})
     next_pos = (
@@ -729,8 +740,8 @@ def builder_manage_unit(unit_id: str):
     unit = db.session.get(Unit, uid)
     if unit is None:
         raise AppError("NOT_FOUND", "Unidade não encontrada.", 404)
-    _, org_id = resolve_subject_org_id(unit.subject_id)
-    ensure_author_for_org(ctx, org_id)
+    subj, _ = resolve_subject_org_id(unit.subject_id)
+    ensure_teacher_can_edit_subject(ctx, subj)
 
     if request.method == "DELETE":
         db.session.delete(unit)
@@ -761,8 +772,8 @@ def builder_create_learning_path(unit_id: str):
     unit = db.session.get(Unit, uid)
     if unit is None:
         raise AppError("NOT_FOUND", "Unidade não encontrada.", 404)
-    _, org_id = resolve_subject_org_id(unit.subject_id)
-    ensure_author_for_org(ctx, org_id)
+    subj, _ = resolve_subject_org_id(unit.subject_id)
+    ensure_teacher_can_edit_subject(ctx, subj)
 
     payload = ContainerCreate.model_validate(request.get_json(silent=True) or {})
     next_pos = (
@@ -805,8 +816,8 @@ def builder_manage_learning_path(path_id: str):
     lp = db.session.get(LearningPath, pid)
     if lp is None:
         raise AppError("NOT_FOUND", "Trilha não encontrada.", 404)
-    _, org_id = resolve_subject_org_id(lp.subject_id)
-    ensure_author_for_org(ctx, org_id)
+    subj, _ = resolve_subject_org_id(lp.subject_id)
+    ensure_teacher_can_edit_subject(ctx, subj)
 
     if request.method == "DELETE":
         db.session.delete(lp)
@@ -828,8 +839,8 @@ def builder_create_subject_module(subject_id: str):
     """Create a module directly under a subject (unit optional)."""
     ctx = get_current_access()
     sid = parse_uuid(subject_id, "subject_id")
-    _, org_id = resolve_subject_org_id(sid)
-    ensure_author_for_org(ctx, org_id)
+    subj, _ = resolve_subject_org_id(sid)
+    ensure_teacher_can_edit_subject(ctx, subj)
 
     raw = request.get_json(silent=True) or {}
     payload = ContainerCreate.model_validate(raw)
@@ -885,8 +896,8 @@ def builder_create_unit_module(unit_id: str):
     unit = db.session.get(Unit, uid)
     if unit is None:
         raise AppError("NOT_FOUND", "Unidade não encontrada.", 404)
-    _, org_id = resolve_subject_org_id(unit.subject_id)
-    ensure_author_for_org(ctx, org_id)
+    subj, _ = resolve_subject_org_id(unit.subject_id)
+    ensure_teacher_can_edit_subject(ctx, subj)
 
     payload = ContainerCreate.model_validate(request.get_json(silent=True) or {})
     next_pos = (
@@ -929,8 +940,8 @@ def builder_create_module(path_id: str):
     lp = db.session.get(LearningPath, pid)
     if lp is None or lp.subject_id is None:
         raise AppError("NOT_FOUND", "Trilha não encontrada.", 404)
-    _, org_id = resolve_subject_org_id(lp.subject_id)
-    ensure_author_for_org(ctx, org_id)
+    subj, _ = resolve_subject_org_id(lp.subject_id)
+    ensure_teacher_can_edit_subject(ctx, subj)
 
     payload = ContainerCreate.model_validate(request.get_json(silent=True) or {})
     next_pos = (
@@ -992,8 +1003,8 @@ def builder_manage_module(module_id: str):
     mod = db.session.get(Module, mid)
     if mod is None:
         raise AppError("NOT_FOUND", "Módulo não encontrado.", 404)
-    _, org_id = resolve_subject_org_id(mod.subject_id)
-    ensure_author_for_org(ctx, org_id)
+    subj, _ = resolve_subject_org_id(mod.subject_id)
+    ensure_teacher_can_edit_subject(ctx, subj)
 
     if request.method == "DELETE":
         lesson_ids = list(
@@ -1043,8 +1054,8 @@ def builder_create_lesson(module_id: str):
     mod = db.session.get(Module, mid)
     if mod is None:
         raise AppError("NOT_FOUND", "Módulo não encontrado.", 404)
-    _, org_id = resolve_subject_org_id(mod.subject_id)
-    ensure_author_for_org(ctx, org_id)
+    subj, org_id = resolve_subject_org_id(mod.subject_id)
+    ensure_teacher_can_edit_subject(ctx, subj)
 
     payload = LessonCreate.model_validate(request.get_json(silent=True) or {})
     next_pos = (
@@ -1082,7 +1093,7 @@ def builder_manage_lesson(lesson_id: str):
     if lesson is None:
         raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
     subj = resolve_lesson_subject(lesson)
-    ensure_author_for_org(ctx, subj.organization_id)
+    ensure_teacher_can_edit_subject(ctx, subj)
 
     if request.method == "GET":
         return jsonify(serialize_lesson_author(lesson, include_activities=True)), 200
@@ -1151,7 +1162,7 @@ def builder_create_activity(lesson_id: str):
     if lesson is None:
         raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
     subj = resolve_lesson_subject(lesson)
-    ensure_author_for_org(ctx, subj.organization_id)
+    ensure_teacher_can_edit_subject(ctx, subj)
 
     payload = CreateActivityPayload.model_validate(request.get_json(silent=True) or {})
     v_content, v_key = validate_activity_contract(
@@ -1196,7 +1207,10 @@ def builder_manage_activity(activity_id: str):
         raise AppError("NOT_FOUND", "Atividade não encontrada.", 404)
     lesson = db.session.get(Lesson, act.lesson_id)
     subj = resolve_lesson_subject(lesson) if lesson else None
-    ensure_author_for_org(ctx, subj.organization_id if subj else None)
+    if subj is not None:
+        ensure_teacher_can_edit_subject(ctx, subj)
+    else:
+        ensure_author_for_org(ctx, None)
 
     if request.method == "DELETE":
         purge_activities_runtime_refs([act.id])
@@ -1280,6 +1294,12 @@ def builder_import_subject():
     body = request.get_json(silent=True) or {}
     org_id_raw = body.get("organization_id")
     org_id = parse_uuid(org_id_raw, "organization_id") if org_id_raw else None
+    if org_id is None and not ctx.is_platform_admin:
+        author_orgs = [
+            oid for oid, role in ctx.org_roles.items() if role in {"org_admin", "teacher"}
+        ]
+        if len(author_orgs) == 1:
+            org_id = author_orgs[0]
     subject = import_subject_bundle(body, ctx, organization_id=org_id)
     return jsonify(build_subject_tree(subject.id, ctx, author_view=True)), 201
 
@@ -1301,7 +1321,7 @@ def editorial_submit_review(entity_type: str, entity_id: str):
         if lesson is None:
             raise AppError("NOT_FOUND", "Lição não encontrada.", 404)
         subj = resolve_lesson_subject(lesson)
-        ensure_author_for_org(ctx, subj.organization_id)
+        ensure_teacher_can_edit_subject(ctx, subj)
         if not lesson.activities:
             raise AppError(
                 "VALIDATION_ERROR",
@@ -1317,8 +1337,8 @@ def editorial_submit_review(entity_type: str, entity_id: str):
         return jsonify(serialize_lesson_author(lesson, include_activities=False)), 200
 
     if entity_type == "subject":
-        subj, org_id = resolve_subject_org_id(eid)
-        ensure_author_for_org(ctx, org_id)
+        subj, _ = resolve_subject_org_id(eid)
+        ensure_teacher_can_edit_subject(ctx, subj)
         subj.status = "in_review"
         subj.review_note = ""
         db.session.commit()
