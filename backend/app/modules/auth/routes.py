@@ -4,10 +4,13 @@ from flask import current_app, jsonify, make_response, request
 from flask_jwt_extended import get_jwt_identity, verify_jwt_in_request
 from flask_smorest import Blueprint
 from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import select
 
+from app.core.email import send_password_reset_email
 from app.core.errors import AppError
 from app.core.security import generate_opaque_token, parse_uuid, verify_csrf_for_cookie_refresh
-from app.extensions import limiter
+from app.extensions import db, limiter
+from app.modules.auth.models import User
 from app.modules.auth.service import (
     accept_invite_with_token,
     authenticate_user,
@@ -159,6 +162,15 @@ def logout():
 def password_forgot():
     payload = ForgotPasswordRequest.model_validate(request.get_json(silent=True) or {})
     raw_token = create_password_reset_request(str(payload.email))
+    if raw_token:
+        user = db.session.scalar(
+            select(User).where(User.email == str(payload.email).strip().lower())
+        )
+        send_password_reset_email(
+            to_email=str(payload.email).strip().lower(),
+            full_name=user.full_name if user else "Estudante",
+            reset_path=f"/auth?reset={raw_token}",
+        )
     body: dict[str, object] = {
         "message": (
             "Se o e-mail estiver cadastrado, as instruções de recuperação foram encaminhadas."

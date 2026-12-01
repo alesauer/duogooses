@@ -1,8 +1,17 @@
 # Session Handoff
 
-Data: 2026-12-01 (Auditoria e Blindagem Multi-Tenant: Instituições, Professores e Alunos)
+Data: 2026-12-01 (Integração Transacional Resend na Central de Integrações)
 
 ## Estado Atual (CONFIRMADO)
+
+- **Integração Resend (E-mails Transacionais) — CONFIRMADO**:
+  - **Backend (`backend/app/core/email.py` + `backend/app/modules/admin/routes.py` + `backend/app/modules/auth/routes.py`)**:
+    - Persistência criptografada em repouso (`enc:v1:` Fernet) em `integration_configs` (`provider="resend"`), sem exigir migration adicional e sem dependências externas novas.
+    - Endpoints exclusivos de `platform_admin`: `PUT /api/v1/admin/integrations/resend`, `POST /api/v1/admin/integrations/resend/validate` (suporta chaves `Full Access` listando domínios verificados e chaves `Sending Access`) e `POST /api/v1/admin/integrations/resend/test-email`.
+    - Disparo automático via Resend (quando ativo) nos convites de usuário (`POST /admin/users`, `POST /admin/users/<id>/invite`), redefinição de acesso (`POST /admin/users/<id>/reset-access`) e esqueci minha senha (`POST /auth/password/forgot`).
+  - **Frontend (`AdminIntegrationsView.tsx`)**:
+    - Bloco completo **Resend — E-mails Transacionais** na seção **Administração → Integrações** com switch de ativação, chave mascarada + mostrar/ocultar/remover, nome e e-mail remetente, `Reply-To`, URL base, domínios verificados clicáveis, **Validar conexão**, **Salvar configuração** e **Enviar e-mail de teste**.
+  - **Qualidade verificada**: Backend `ruff` limpo + `pytest` **`29/29`** (`duogooses_test`); Frontend `tsc --noEmit`, `eslint` (0 erros), Vitest **`31/31`** e build PWA no Docker (`http://localhost:3080`) com banco `duogooses` preservado.
 
 - **Auditoria & Blindagem End-to-End Multi-Tenant (Tenants, Instituições, Professores e Alunos) — CONFIRMADO**:
   - **Instituições suspensas/arquivadas bloqueiam acesso operacional**: `load_access_context` (`backend/app/core/security.py`) exclui orgs inativas de `ctx.org_roles` (alunos/professores recebem `403` imediatamente e recuperam acesso ao reativar, preservando dados), mantendo `ctx.managed_org_ids` para `org_admin` inspecionar/auditar sua org em `/admin/organizations`. Usuários com `status == "suspended"` recebem `401` imediato.

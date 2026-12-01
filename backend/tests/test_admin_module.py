@@ -470,3 +470,176 @@ def test_multi_tenant_hardening_suspended_org_teacher_binding_analytics_and_memb
     )
     assert unlink.status_code == 200
     assert client.get(f"/api/v1/subjects/{subj_id}", headers=hs).status_code == 403
+
+
+def test_resend_integration_rbac_encryption_validation_test_email_and_invite_dispatch(
+    app, client, auth_helpers, monkeypatch
+):
+    """Verifies Resend config CRUD, Fernet encryption, validation, test email & invite sending."""
+    from sqlalchemy import select
+
+    from app.core import email as email_mod
+    from app.extensions import db
+    from app.modules.admin.models import IntegrationConfig
+
+    padmin = auth_helpers.register("padmin.resend@uni.edu.br", full_name="Admin Resend")
+    org_admin = auth_helpers.register("gestor.resend@uni.edu.br", full_name="Gestor Resend")
+    auth_helpers.set_global_roles(padmin["user"]["id"], ["platform_admin"])
+    auth_helpers.set_global_roles(org_admin["user"]["id"], ["org_admin"])
+
+    hp = auth_helpers.auth_headers(padmin["access_token"])
+    hoa = auth_helpers.auth_headers(org_admin["access_token"])
+
+    # RBAC: non-platform_admin blocked from Resend endpoints
+    assert (
+        client.put(
+            "/api/v1/admin/integrations/resend",
+            headers=hoa,
+            json={"enabled": True, "from_email": "noreply@mail.gooses.cc"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post("/api/v1/admin/integrations/resend/validate", headers=hoa, json={}).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/v1/admin/integrations/resend/test-email",
+            headers=hoa,
+            json={"to_email": "gestor.resend@uni.edu.br"},
+        ).status_code
+        == 403
+    )
+
+    # Enabling without API key fails with 422
+    bad_save = client.put(
+        "/api/v1/admin/integrations/resend",
+        headers=hp,
+        json={"enabled": True, "from_name": "DuoGooses", "from_email": "noreply@mail.gooses.cc"},
+    )
+    assert bad_save.status_code == 422
+
+    # Save encrypted API key + active Resend settings
+    fake_key = "re_unit_test_dummy_key_99887766"
+    save_res = client.put(
+        "/api/v1/admin/integrations/resend",
+        headers=hp,
+        json={
+            "enabled": True,
+            "api_key": fake_key,
+            "from_name": "DuoGooses",
+            "from_email": "noreply@mail.gooses.cc",
+            "reply_to": "suporte@mail.gooses.cc",
+            "app_base_url": "https://app.gooses.cc",
+        },
+    )
+    assert save_res.status_code == 200
+    saved = save_res.get_json()
+    assert saved["status"] == "active"
+    assert saved["enabled"] is True
+    assert saved["has_api_key"] is True
+    assert fake_key not in str(saved)
+    assert saved["api_key_masked"].startswith("re_u")
+
+    # Verify encrypted at rest in DB
+    with app.app_context():
+        row = db.session.scalar(
+            select(IntegrationConfig).where(IntegrationConfig.provider == "resend")
+        )
+        assert row is not None
+        assert str(row.config_json.get("api_key_encrypted", "")).startswith("enc:v1:")
+        assert fake_key not in str(row.config_json)
+
+    # Mock Resend HTTP API: Full access validation + Sending-only validation + Email dispatch
+    sent_payloads: list[dict] = []
+
+    def fake_http(method: str, url: str, api_key: str, payload=None):
+        assert api_key == fake_key
+        if method == "GET" and url.endswith("/domains"):
+            return (
+                200,
+                {
+                    "data": [
+                        {
+                            "id": "dom-1",
+                            "name": "mail.gooses.cc",
+                            "status": "verified",
+                            "region": "sa-east-1",
+                        }
+                    ]
+                },
+            )
+        if method == "POST" and url.endswith("/emails"):
+            sent_payloads.append(payload)
+            return 200, {"id": "re_msg_001"}
+        return 404, {"message": "not found"}
+
+    monkeypatch.setattr(email_mod, "_http_json_request", fake_http)
+
+    val_res = client.post("/api/v1/admin/integrations/resend/validate", headers=hp, json={})
+    assert val_res.status_code == 200
+    val_body = val_res.get_json()
+    assert val_body["valid"] is True
+    assert val_body["scope"] == "full_access"
+    assert val_body["domains"][0]["name"] == "mail.gooses.cc"
+
+    # Also test restricted sending-only Resend key handling
+    monkeypatch.setattr(
+        email_mod,
+        "_http_json_request",
+        lambda m, u, k, p=None: (
+            401,
+            {
+                "name": "restricted_api_key",
+                "message": "This API key is restricted to only send emails",
+            },
+        ),
+    )
+    val_restricted = client.post(
+        "/api/v1/admin/integrations/resend/validate",
+        headers=hp,
+        json={"api_key": "re_sending_only_123456"},
+    )
+    assert val_restricted.status_code == 200
+    assert val_restricted.get_json()["valid"] is True
+    assert val_restricted.get_json()["scope"] == "sending_only"
+
+    # Restore fake_http for test email & invite dispatch
+    monkeypatch.setattr(email_mod, "_http_json_request", fake_http)
+
+    test_mail = client.post(
+        "/api/v1/admin/integrations/resend/test-email",
+        headers=hp,
+        json={"to_email": "destino@uni.edu.br"},
+    )
+    assert test_mail.status_code == 200
+    assert test_mail.get_json()["sent"] is True
+    assert test_mail.get_json()["message_id"] == "re_msg_001"
+    assert sent_payloads[-1]["from"] == "DuoGooses <noreply@mail.gooses.cc>"
+    assert sent_payloads[-1]["to"] == ["destino@uni.edu.br"]
+
+    # Creating an invited user automatically sends invite via Resend
+    inv_user = client.post(
+        "/api/v1/admin/users",
+        headers=hp,
+        json={
+            "full_name": "Convidada Resend",
+            "email": "convidada.resend@uni.edu.br",
+            "send_invite": True,
+        },
+    )
+    assert inv_user.status_code == 201
+    assert inv_user.get_json()["email_sent"] is True
+    assert sent_payloads[-1]["to"] == ["convidada.resend@uni.edu.br"]
+    assert "https://app.gooses.cc/auth?invite=" in sent_payloads[-1]["html"]
+
+    # Clear API key cleans stored secret
+    clear_res = client.put(
+        "/api/v1/admin/integrations/resend",
+        headers=hp,
+        json={"enabled": False, "clear_api_key": True, "from_name": "DuoGooses", "from_email": ""},
+    )
+    assert clear_res.status_code == 200
+    assert clear_res.get_json()["has_api_key"] is False
+    assert clear_res.get_json()["status"] == "not_configured"

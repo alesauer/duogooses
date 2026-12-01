@@ -73,6 +73,12 @@ class Config:
     AI_ENCRYPTION_KEY: str = os.getenv("AI_ENCRYPTION_KEY", "")
     AI_DAILY_USER_LIMIT: int = int(os.getenv("AI_DAILY_USER_LIMIT", "50"))
 
+    # Transactional Email (Resend) & Public App URL
+    APP_PUBLIC_URL: str = os.getenv("APP_PUBLIC_URL", "")
+    RESEND_API_KEY: str = os.getenv("RESEND_API_KEY", "")
+    RESEND_FROM_NAME: str = os.getenv("RESEND_FROM_NAME", "DuoGooses")
+    RESEND_FROM_EMAIL: str = os.getenv("RESEND_FROM_EMAIL", "")
+
     @classmethod
     def validate_production_settings(cls, config: dict) -> None:
         if config.get("APP_ENV") == "production":

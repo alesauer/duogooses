@@ -11,6 +11,16 @@ from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import selectinload
 
+from app.core.crypto import encrypt_secret, mask_api_key
+from app.core.email import (
+    get_effective_resend_settings,
+    get_resend_integration_row,
+    send_invite_email,
+    send_password_reset_email,
+    send_test_email,
+    serialize_resend_config,
+    validate_resend_api_key,
+)
 from app.core.errors import AppError
 from app.core.pagination import paginated_payload, parse_pagination
 from app.core.security import (
@@ -29,7 +39,7 @@ from app.core.security import (
     require_roles,
 )
 from app.core.time import isoformat_utc, safe_zoneinfo, utcnow
-from app.extensions import db
+from app.extensions import db, limiter
 from app.modules.admin.models import (
     CommercialProductMapping,
     IntegrationConfig,
@@ -408,12 +418,12 @@ def admin_dashboard():
                 "last_check_status": str(active_ai_cfg.get("last_check_status") or "unchecked"),
             },
             "integrations_status": [
-                {"provider": "kiwify", "label": "Kiwify", "status": "planned"},
                 {
-                    "provider": "smtp",
-                    "label": "E-mail / SMTP",
-                    "status": "configured" if current_app.config.get("SMTP_HOST") else "planned",
+                    "provider": "resend",
+                    "label": "Resend (E-mail)",
+                    "status": serialize_resend_config()["status"],
                 },
+                {"provider": "kiwify", "label": "Kiwify", "status": "planned"},
                 {"provider": "s3", "label": "Armazenamento S3", "status": "planned"},
             ],
         }
@@ -688,10 +698,24 @@ def admin_create_user():
         if org_id and db.session.get(Organization, org_id)
         else {}
     )
+    email_sent = False
+    email_error: str | None = None
+    if invite_url:
+        mail_res = send_invite_email(
+            to_email=user.email,
+            full_name=user.full_name,
+            invite_path=invite_url,
+            org_name=org_names.get(org_id) if org_id else None,
+        )
+        email_sent = mail_res.sent
+        email_error = mail_res.error
+
     pending_set = {user.id} if invite_url else set()
     body = _serialize_admin_user_row(refreshed, org_names, pending_set)
     body["invite_url"] = invite_url
     body["invite_expires_at"] = invite_expires_at
+    body["email_sent"] = email_sent
+    body["email_error"] = email_error
     return jsonify(body), 201
 
 
@@ -1028,21 +1052,35 @@ def admin_send_user_invite(user_id: str):
         user.status = "invited"
         user.is_active = True
 
+    invite_path = f"/auth?invite={raw_token}"
+    org_obj = db.session.get(Organization, primary_org) if primary_org else None
+    mail_res = send_invite_email(
+        to_email=user.email,
+        full_name=user.full_name,
+        invite_path=invite_path,
+        org_name=org_obj.name if org_obj else None,
+    )
     record_audit_log(
         "admin.user_invite_sent",
         "user",
         user.id,
         actor_user_id=ctx.user_id,
         organization_id=primary_org,
-        metadata={"invite_id": str(invite.id)},
+        metadata={"invite_id": str(invite.id), "email_sent": mail_res.sent},
     )
     db.session.commit()
     return jsonify(
         {
             "invite_id": str(invite.id),
-            "invite_url": f"/auth?invite={raw_token}",
+            "invite_url": invite_path,
             "expires_at": isoformat_utc(invite.expires_at),
-            "message": "Convite gerado com validade de 72 horas.",
+            "email_sent": mail_res.sent,
+            "email_error": mail_res.error,
+            "message": (
+                "Convite enviado por e-mail via Resend (validade de 72 horas)."
+                if mail_res.sent
+                else "Convite gerado com validade de 72 horas."
+            ),
         }
     ), 200
 
@@ -1077,18 +1115,31 @@ def admin_reset_user_access(user_id: str):
         expires_at=now + timedelta(hours=24),
     )
     db.session.add(reset_entry)
+    reset_path = f"/auth?reset={raw_token}"
+    mail_res = send_password_reset_email(
+        to_email=user.email,
+        full_name=user.full_name,
+        reset_path=reset_path,
+    )
     record_audit_log(
         "admin.user_access_reset",
         "user",
         user.id,
         actor_user_id=ctx.user_id,
+        metadata={"email_sent": mail_res.sent},
     )
     db.session.commit()
     return jsonify(
         {
-            "reset_url": f"/auth?reset={raw_token}",
+            "reset_url": reset_path,
             "expires_at": isoformat_utc(reset_entry.expires_at),
-            "message": "Sessões encerradas e link temporário de redefinição gerado.",
+            "email_sent": mail_res.sent,
+            "email_error": mail_res.error,
+            "message": (
+                "Sessões encerradas e e-mail de redefinição enviado via Resend."
+                if mail_res.sent
+                else "Sessões encerradas e link temporário de redefinição gerado."
+            ),
         }
     ), 200
 
@@ -1861,7 +1912,9 @@ def _serialize_platform_settings(row: PlatformSetting) -> dict[str, Any]:
             "gamification": "available",
             "privacy": "available",
             "pwa": "available",
-            "communication": "planned",
+            "communication": (
+                "available" if serialize_resend_config()["status"] == "active" else "planned"
+            ),
             "files": "planned",
         },
         "updated_at": isoformat_utc(row.updated_at),
@@ -1917,10 +1970,40 @@ def admin_update_platform_settings():
     return jsonify(_serialize_platform_settings(row)), 200
 
 
+class ResendSettingsUpdateRequest(BaseModel):
+    enabled: bool = False
+    api_key: str | None = Field(default=None, max_length=256)
+    clear_api_key: bool = False
+    from_name: str = Field(default="DuoGooses", min_length=1, max_length=120)
+    from_email: EmailStr | Literal[""] = ""
+    reply_to: EmailStr | Literal[""] = ""
+    app_base_url: str = Field(default="", max_length=255)
+
+    @field_validator("app_base_url")
+    @classmethod
+    def validate_app_url(cls, value: str) -> str:
+        clean = (value or "").strip().rstrip("/")
+        if clean and not clean.lower().startswith(("http://", "https://")):
+            raise ValueError("URL base deve iniciar com http:// ou https://")
+        return clean
+
+
+class ResendValidateRequest(BaseModel):
+    api_key: str | None = Field(default=None, max_length=256)
+
+
+class ResendTestEmailRequest(BaseModel):
+    to_email: EmailStr
+    api_key: str | None = Field(default=None, max_length=256)
+    from_name: str | None = Field(default=None, max_length=120)
+    from_email: EmailStr | None = None
+    reply_to: EmailStr | Literal[""] | None = None
+
+
 @admin_blp.route("/integrations", methods=["GET"])
 @require_roles("platform_admin")
 def admin_list_integrations():
-    """Returns structured readiness of external integrations (Kiwify, SMTP, S3)."""
+    """Returns structured readiness and configuration of external integrations."""
     stored = {
         row.provider: row
         for row in db.session.scalars(select(IntegrationConfig)).all()
@@ -1941,8 +2024,10 @@ def admin_list_integrations():
     )
 
     kiwify_cfg = stored.get("kiwify")
+    resend_data = serialize_resend_config(stored.get("resend"))
     return jsonify(
         {
+            "resend": resend_data,
             "kiwify": {
                 "provider": "kiwify",
                 "name": "Kiwify",
@@ -1983,15 +2068,6 @@ def admin_list_integrations():
             },
             "other_integrations": [
                 {
-                    "provider": "smtp",
-                    "name": "E-mail / SMTP",
-                    "status": "configured" if current_app.config.get("SMTP_HOST") else "planned",
-                    "description": (
-                        "Envio automático de convites de acesso, recuperação de senha e "
-                        "lembretes de estudo."
-                    ),
-                },
-                {
                     "provider": "s3",
                     "name": "Armazenamento de Arquivos (S3)",
                     "status": "planned",
@@ -2001,5 +2077,153 @@ def admin_list_integrations():
                     ),
                 },
             ],
+        }
+    ), 200
+
+
+@admin_blp.route("/integrations/resend", methods=["PUT"])
+@require_roles("platform_admin")
+def admin_update_resend_integration():
+    """Persists Resend transactional email configuration with encrypted API key at rest."""
+    ctx = get_current_access()
+    payload = ResendSettingsUpdateRequest.model_validate(request.get_json(silent=True) or {})
+
+    row = get_resend_integration_row()
+    if row is None:
+        row = IntegrationConfig(provider="resend", status="configured", config_json={})
+        db.session.add(row)
+        db.session.flush()
+
+    cfg = dict(row.config_json or {})
+    if payload.clear_api_key:
+        cfg.pop("api_key_encrypted", None)
+        cfg["api_key_masked"] = ""
+        cfg["last_validation_ok"] = None
+        cfg["last_validation_message"] = ""
+        cfg["verified_domains"] = []
+    elif payload.api_key and payload.api_key.strip():
+        clean_key = payload.api_key.strip()
+        cfg["api_key_encrypted"] = encrypt_secret(clean_key)
+        cfg["api_key_masked"] = mask_api_key(clean_key)
+
+    cfg["enabled"] = bool(payload.enabled)
+    cfg["from_name"] = payload.from_name.strip() or "DuoGooses"
+    cfg["from_email"] = str(payload.from_email).strip()
+    cfg["reply_to"] = str(payload.reply_to).strip()
+    cfg["app_base_url"] = payload.app_base_url.strip()
+
+    has_key = bool(cfg.get("api_key_encrypted"))
+    if cfg["enabled"] and (not has_key or not cfg["from_email"]):
+        raise AppError(
+            "VALIDATION_ERROR",
+            "Informe a chave de API do Resend e o e-mail remetente para ativar o envio.",
+            422,
+        )
+
+    row.config_json = cfg
+    row.status = "active" if (cfg["enabled"] and has_key and cfg["from_email"]) else (
+        "configured" if has_key else "planned"
+    )
+    row.updated_by_id = ctx.user_id
+    row.updated_at = utcnow()
+
+    record_audit_log(
+        "admin.integration_resend_updated",
+        "integration_config",
+        row.id,
+        actor_user_id=ctx.user_id,
+        metadata={
+            "enabled": cfg["enabled"],
+            "from_email": cfg["from_email"],
+            "has_api_key": has_key,
+            "key_cleared": payload.clear_api_key,
+        },
+    )
+    db.session.commit()
+    return jsonify(serialize_resend_config(row)), 200
+
+
+@admin_blp.route("/integrations/resend/validate", methods=["POST"])
+@require_roles("platform_admin")
+@limiter.limit("15 per minute")
+def admin_validate_resend_integration():
+    """Validates a provided or stored Resend API key against Resend API."""
+    ctx = get_current_access()
+    payload = ResendValidateRequest.model_validate(request.get_json(silent=True) or {})
+
+    row = get_resend_integration_row()
+    eff = get_effective_resend_settings(row)
+    key_to_test = (payload.api_key or "").strip() or eff["api_key"]
+    if not key_to_test:
+        raise AppError(
+            "VALIDATION_ERROR",
+            "Informe uma chave de API do Resend ou salve uma chave antes de validar.",
+            422,
+        )
+
+    result = validate_resend_api_key(key_to_test)
+    checked_at = isoformat_utc(utcnow())
+
+    if row is not None and (not payload.api_key or not payload.api_key.strip()):
+        cfg = dict(row.config_json or {})
+        cfg["last_validated_at"] = checked_at
+        cfg["last_validation_ok"] = bool(result["valid"])
+        cfg["last_validation_message"] = str(result["message"])
+        if result["domains"]:
+            cfg["verified_domains"] = result["domains"]
+        row.config_json = cfg
+        row.updated_by_id = ctx.user_id
+        row.updated_at = utcnow()
+
+    record_audit_log(
+        "admin.integration_resend_validated",
+        "integration_config",
+        row.id if row else None,
+        actor_user_id=ctx.user_id,
+        metadata={
+            "valid": bool(result["valid"]),
+            "scope": result["scope"],
+            "domains_count": len(result["domains"]),
+        },
+    )
+    db.session.commit()
+    return jsonify({**result, "checked_at": checked_at}), 200
+
+
+@admin_blp.route("/integrations/resend/test-email", methods=["POST"])
+@require_roles("platform_admin")
+@limiter.limit("10 per minute")
+def admin_send_resend_test_email():
+    """Dispatches a real transactional test email through Resend."""
+    ctx = get_current_access()
+    payload = ResendTestEmailRequest.model_validate(request.get_json(silent=True) or {})
+
+    res = send_test_email(
+        to_email=str(payload.to_email),
+        override_api_key=payload.api_key,
+        override_from_name=payload.from_name,
+        override_from_email=str(payload.from_email) if payload.from_email else None,
+        override_reply_to=str(payload.reply_to) if payload.reply_to is not None else None,
+    )
+    record_audit_log(
+        "admin.integration_resend_test_email",
+        "integration_config",
+        None,
+        actor_user_id=ctx.user_id,
+        metadata={"sent": res.sent, "to_email": str(payload.to_email)},
+    )
+    db.session.commit()
+
+    if not res.sent:
+        raise AppError(
+            "EMAIL_SEND_FAILED",
+            res.error or "Não foi possível enviar o e-mail de teste pelo Resend.",
+            400,
+        )
+    return jsonify(
+        {
+            "sent": True,
+            "message_id": res.message_id,
+            "message": f"E-mail de teste enviado para {payload.to_email} com sucesso!",
         }
     ), 200

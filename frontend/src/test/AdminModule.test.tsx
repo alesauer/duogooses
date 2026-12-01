@@ -15,6 +15,9 @@ const mockAdminGetOrganizationDetail = vi.fn();
 const mockAdminGetGamification = vi.fn();
 const mockAdminUpdateGamificationSettings = vi.fn();
 const mockAdminGetIntegrations = vi.fn();
+const mockAdminUpdateResendIntegration = vi.fn();
+const mockAdminValidateResendIntegration = vi.fn();
+const mockAdminSendResendTestEmail = vi.fn();
 const mockAdminGetPlatformSettings = vi.fn();
 const mockListAuditLogs = vi.fn();
 const mockBuilderGetCatalog = vi.fn();
@@ -29,6 +32,9 @@ vi.mock('@/api/endpoints', () => ({
     adminGetGamification: () => mockAdminGetGamification(),
     adminUpdateGamificationSettings: (b: unknown) => mockAdminUpdateGamificationSettings(b),
     adminGetIntegrations: () => mockAdminGetIntegrations(),
+    adminUpdateResendIntegration: (b: unknown) => mockAdminUpdateResendIntegration(b),
+    adminValidateResendIntegration: (b?: unknown) => mockAdminValidateResendIntegration(b),
+    adminSendResendTestEmail: (b: unknown) => mockAdminSendResendTestEmail(b),
     adminGetPlatformSettings: () => mockAdminGetPlatformSettings(),
     listAuditLogs: (p?: unknown) => mockListAuditLogs(p),
     builderGetCatalog: () => mockBuilderGetCatalog(),
@@ -198,6 +204,24 @@ describe('SaaS Administration Evolution (Dashboard, Users, Orgs, Gamification, I
       achievements: [],
     });
     mockAdminGetIntegrations.mockResolvedValue({
+      resend: {
+        provider: 'resend',
+        name: 'Resend',
+        status: 'not_configured',
+        enabled: false,
+        description: 'Envio transacional de convites e recuperação de senha via Resend.',
+        has_api_key: false,
+        api_key_masked: '',
+        from_name: 'DuoGooses',
+        from_email: '',
+        reply_to: '',
+        app_base_url: 'http://localhost:3080',
+        verified_domains: [],
+        last_validated_at: null,
+        last_validation_ok: null,
+        last_validation_message: '',
+        updated_at: null,
+      },
       kiwify: {
         provider: 'kiwify',
         name: 'Kiwify',
@@ -302,5 +326,94 @@ describe('SaaS Administration Evolution (Dashboard, Users, Orgs, Gamification, I
     });
     renderAdmin('/admin');
     expect(screen.queryByRole('button', { name: /^Integrações$/i })).not.toBeInTheDocument();
+  });
+
+  it('configures, validates, and sends a test email via Resend block in Integrations', async () => {
+    const user = userEvent.setup();
+    mockAdminValidateResendIntegration.mockResolvedValue({
+      valid: true,
+      scope: 'full_access',
+      domains: [{ id: 'd1', name: 'mail.gooses.cc', status: 'verified', region: 'sa-east-1' }],
+      message: 'Conexão validada! 1 de 1 domínio(s) verificado(s).',
+      checked_at: '2026-12-01T20:00:00Z',
+    });
+    const savedResend = {
+      provider: 'resend' as const,
+      name: 'Resend',
+      status: 'active' as const,
+      enabled: true,
+      description: 'Envio transacional via Resend.',
+      has_api_key: true,
+      api_key_masked: 're_t••••5678',
+      from_name: 'DuoGooses',
+      from_email: 'noreply@mail.gooses.cc',
+      reply_to: '',
+      app_base_url: 'http://localhost:3080',
+      verified_domains: [{ id: 'd1', name: 'mail.gooses.cc', status: 'verified', region: 'sa-east-1' }],
+      last_validated_at: '2026-12-01T20:00:00Z',
+      last_validation_ok: true,
+      last_validation_message: 'Conexão validada!',
+      updated_at: '2026-12-01T20:00:00Z',
+    };
+    mockAdminUpdateResendIntegration.mockImplementation(async () => {
+      mockAdminGetIntegrations.mockResolvedValue({
+        resend: savedResend,
+        kiwify: {
+          provider: 'kiwify',
+          name: 'Kiwify',
+          status: 'planned',
+          description: 'Integração comercial',
+          architecture_flow: ['Produto Kiwify', 'Curso DuoGooses'],
+          supported_events: ['compra_aprovada'],
+          webhook_endpoint_planned: '/api/v1/integrations/kiwify/webhook',
+          mappings: [],
+        },
+        other_integrations: [],
+      });
+      return savedResend;
+    });
+    mockAdminSendResendTestEmail.mockResolvedValue({
+      sent: true,
+      message_id: 're_msg_test_1',
+      message: 'E-mail de teste enviado para admin@duogooses.edu.br com sucesso!',
+    });
+
+    renderAdmin('/admin/integrations');
+    const keyInput = (await screen.findAllByLabelText(/Chave de API Resend/i))[0];
+    await user.type(keyInput, 're_test_dummy_12345678');
+
+    const validateBtn = screen.getAllByRole('button', { name: /Validar conexão/i })[0];
+    await user.click(validateBtn);
+
+    await waitFor(() => {
+      expect(mockAdminValidateResendIntegration).toHaveBeenCalledWith({
+        api_key: 're_test_dummy_12345678',
+      });
+    });
+
+    const saveBtn = screen.getAllByRole('button', { name: /Salvar configuração/i })[0];
+    await user.click(saveBtn);
+
+    await waitFor(() => {
+      expect(mockAdminUpdateResendIntegration).toHaveBeenCalledWith(
+        expect.objectContaining({
+          api_key: 're_test_dummy_12345678',
+          from_email: 'noreply@mail.gooses.cc',
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: /Enviar e-mail de teste/i })[0]).toBeEnabled();
+    });
+
+    const testBtn = screen.getAllByRole('button', { name: /Enviar e-mail de teste/i })[0];
+    await user.click(testBtn);
+
+    await waitFor(() => {
+      expect(mockAdminSendResendTestEmail).toHaveBeenCalledWith(
+        expect.objectContaining({ to_email: 'admin@duogooses.edu.br' }),
+      );
+    });
   });
 });

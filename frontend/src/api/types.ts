@@ -632,7 +632,42 @@ export interface AdminPlatformSettingsResponse {
   updated_at: string | null;
 }
 
+export interface ResendDomainInfo {
+  id: string;
+  name: string;
+  status: string;
+  region: string;
+}
+
+export interface ResendIntegrationConfig {
+  provider: 'resend';
+  name: string;
+  status: 'active' | 'configured' | 'not_configured';
+  enabled: boolean;
+  description: string;
+  has_api_key: boolean;
+  api_key_masked: string;
+  from_name: string;
+  from_email: string;
+  reply_to: string;
+  app_base_url: string;
+  verified_domains: ResendDomainInfo[];
+  last_validated_at: string | null;
+  last_validation_ok: boolean | null;
+  last_validation_message: string;
+  updated_at: string | null;
+}
+
+export interface ResendValidateResponse {
+  valid: boolean;
+  scope: string;
+  domains: ResendDomainInfo[];
+  message: string;
+  checked_at: string;
+}
+
 export interface AdminIntegrationsResponse {
+  resend?: ResendIntegrationConfig;
   kiwify: {
     provider: string;
     name: string;

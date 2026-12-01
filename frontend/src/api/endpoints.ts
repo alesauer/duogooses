@@ -33,6 +33,8 @@ import type {
   OfflineLessonBundle,
   Organization,
   ProgressOverview,
+  ResendIntegrationConfig,
+  ResendValidateResponse,
   StartSessionResponse,
   StudentLessonNode,
   StudentLessonPayload,
@@ -668,6 +670,38 @@ export const api = {
   adminUpdatePlatformSettings: (body: Record<string, unknown>) =>
     apiFetch<AdminPlatformSettingsResponse>('/admin/platform-settings', { method: 'PUT', body }),
   adminGetIntegrations: () => apiFetch<AdminIntegrationsResponse>('/admin/integrations'),
+  adminUpdateResendIntegration: (body: {
+    enabled: boolean;
+    api_key?: string;
+    clear_api_key?: boolean;
+    from_name: string;
+    from_email: string;
+    reply_to?: string;
+    app_base_url?: string;
+  }) =>
+    apiFetch<ResendIntegrationConfig>('/admin/integrations/resend', {
+      method: 'PUT',
+      body,
+    }),
+  adminValidateResendIntegration: (body?: { api_key?: string }) =>
+    apiFetch<ResendValidateResponse>('/admin/integrations/resend/validate', {
+      method: 'POST',
+      body: body ?? {},
+    }),
+  adminSendResendTestEmail: (body: {
+    to_email: string;
+    api_key?: string;
+    from_name?: string;
+    from_email?: string;
+    reply_to?: string;
+  }) =>
+    apiFetch<{ sent: boolean; message_id: string; message: string }>(
+      '/admin/integrations/resend/test-email',
+      {
+        method: 'POST',
+        body,
+      },
+    ),
 
   listAuditLogs: (params?: {
     page?: number;

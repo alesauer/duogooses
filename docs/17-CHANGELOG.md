@@ -82,3 +82,18 @@ Mudanças relevantes em ordem cronológica inversa. Não registrar cada alteraç
 - **Docentes & Conteúdo (`backend/app/modules/content/`)**: aplicada guarda `ensure_teacher_can_edit_subject` (validando `DegreeProgramTeacher`/`SubjectTeacher`) em todas as rotas de edição de disciplina, competências, unidades, trilhas, módulos, lições, atividades e revisão; auto-vinculação de `organization_id` ao criar/importar cursos ou disciplinas em instituição única (`content/routes.py` + `CoursesCatalogView.tsx`).
 - **Analytics & Membros**: corrigido vazamento de métricas em tenants vazios em `GET /api/v1/analytics/overview` (tentativas, tendência, maestria e conclusões retornam estritamente zero); adicionado `DELETE /api/v1/organizations/<org_id>/members/<user_id>` + UI de gestão completa de vínculos institucionais/cursos em `AdminUsersView.tsx` e `AdminOrganizationsView.tsx`.
 - **Qualidade**: `ruff` limpo, `pytest` 28/28 (`duogooses_test`), `tsc --noEmit`, `eslint` (0 erros), Vitest 30/30 e build PWA.
+
+## [2026-12-01] Integração Resend para E-mails Transacionais (Admin → Integrações)
+- **Backend (`backend/app/core/email.py`, `admin/routes.py`, `auth/routes.py`)**: integração completa com Resend REST API sem novas dependências nem migrations (persistência criptografada com Fernet em `integration_configs`), suporte a validação de chaves `Full Access` e `Sending Access`, disparo de e-mail de teste (`POST /admin/integrations/resend/test-email`) e envio automático de convites de usuário e links de redefinição de senha.
+- **Frontend (`AdminIntegrationsView.tsx`)**: bloco mobile-first **Resend — E-mails Transacionais** na Central de Integrações com ativação, chave mascarada, remetente/domínio verificado, validação de conexão e teste real de envio.
+- **Qualidade**: `ruff` limpo, `pytest` 29/29 (`duogooses_test`), `tsc --noEmit`, `eslint` (0 erros), Vitest 31/31 e build PWA.
+
+## [2026-12-01] Integração Resend — E-mails Transacionais em Administração → Integrações
+- **Backend**: criado `backend/app/core/email.py` com cliente HTTPS nativo para Resend (`GET /domains`, `POST /emails`), criptografia Fernet (`enc:v1:`) da API Key em `integration_configs`, suporte a chaves Full Access e Sending Access, endpoints `PUT /api/v1/admin/integrations/resend`, `POST /api/v1/admin/integrations/resend/validate` e `POST /api/v1/admin/integrations/resend/test-email` (exclusivos de `platform_admin`), e disparo automático em convites de usuário e recuperação de senha.
+- **Frontend**: adicionado bloco mobile-first **Resend — E-mails Transacionais** em `AdminIntegrationsView.tsx` com configuração de chave mascarada, remetente (`From`), Reply-To, URL base, validação de conexão, domínios verificados e envio de e-mail de teste.
+- **Qualidade**: `ruff` limpo, `pytest` 29/29 (`duogooses_test`), `tsc --noEmit`, `eslint` (0 erros), Vitest 31/31 e build PWA.
+
+## [2026-12-01] Integração com Resend (E-mails Transacionais) na Central de Integrações
+- **Backend (`backend/app/core/email.py`, `admin/routes.py`, `auth/routes.py`)**: serviço transacional Resend sem novas dependências de produção, chave de API criptografada em repouso via Fernet (`integration_configs`), validação ao vivo (suporte a Full Access + Sending Access), disparo de e-mail de teste e envio automático em convites de usuário, reset administrativo de acesso e recuperação de senha.
+- **Frontend (`AdminIntegrationsView.tsx`)**: novo bloco mobile-first **Resend — E-mails Transacionais** em Administração → Integrações com chave mascarada, remetente, `Reply-To`, URL base, domínios verificados clicáveis, validação ao vivo e formulário de e-mail de teste.
+- **Qualidade**: `ruff` limpo, `pytest` 29/29 (`duogooses_test`), `tsc --noEmit`, `eslint` (0 erros), Vitest 31/31 e build PWA.
