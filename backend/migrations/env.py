@@ -9,6 +9,7 @@ from sqlalchemy import engine_from_config, pool
 import app.models  # noqa: F401
 from app.extensions import Base
 from app.modules.adaptive import models as _adaptive_models  # noqa: F401
+from app.modules.admin import models as _admin_models  # noqa: F401
 from app.modules.ai_tutor import models as _ai_models  # noqa: F401
 from app.modules.auth import models as _auth_models  # noqa: F401
 from app.modules.content import models as _content_models  # noqa: F401

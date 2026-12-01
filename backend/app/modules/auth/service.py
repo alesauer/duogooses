@@ -22,7 +22,13 @@ from app.core.security import (
 )
 from app.core.time import isoformat_utc, safe_zoneinfo, utcnow
 from app.extensions import db
-from app.modules.auth.models import PasswordResetToken, RefreshToken, User, UserRole
+from app.modules.auth.models import (
+    PasswordResetToken,
+    RefreshToken,
+    User,
+    UserInvite,
+    UserRole,
+)
 
 logger = logging.getLogger("duogooses.auth")
 
@@ -57,6 +63,8 @@ def serialize_user(ctx: UserAccessContext) -> dict[str, Any]:
             if m.status == "active"
         ],
         "is_active": user.is_active,
+        "status": user.status,
+        "last_login_at": isoformat_utc(user.last_login_at),
         "created_at": isoformat_utc(user.created_at),
     }
 
@@ -114,11 +122,15 @@ def authenticate_user(*, email: str, password: str) -> tuple[UserAccessContext, 
     if (
         user is None
         or not user.is_active
+        or user.status == "suspended"
         or user.deleted_at is not None
         or not verify_password(user.password_hash, password)
     ):
         raise AppError("INVALID_CREDENTIALS", "E-mail ou senha inválidos.", 401)
 
+    user.last_login_at = utcnow()
+    if user.status == "invited":
+        user.status = "active"
     raw_refresh = _issue_refresh_token(user.id)
     record_audit_log("auth.login", "user", user.id, actor_user_id=user.id)
     db.session.commit()
@@ -297,3 +309,47 @@ def _create_access_jwt(ctx: UserAccessContext) -> str:
         identity=str(ctx.user.id),
         additional_claims={"roles": sorted(ctx.global_roles)},
     )
+
+
+def accept_invite_with_token(
+    *, raw_token: str, new_password: str
+) -> tuple[UserAccessContext, str, str]:
+    """Completes a passwordless admin invite and activates user access."""
+    if len(new_password) < 8:
+        raise AppError("WEAK_PASSWORD", "A senha deve ter pelo menos 8 caracteres.", 422)
+
+    token_hash = hash_token(raw_token.strip())
+    invite = db.session.scalar(select(UserInvite).where(UserInvite.token_hash == token_hash))
+    now = utcnow()
+    if (
+        invite is None
+        or invite.status != "pending"
+        or invite.accepted_at is not None
+        or invite.expires_at <= now
+    ):
+        raise AppError("INVITE_INVALID", "Convite inválido, já utilizado ou expirado.", 400)
+
+    user = db.session.get(User, invite.user_id)
+    if user is None or user.deleted_at is not None:
+        raise AppError("INVITE_INVALID", "Usuário associado ao convite não encontrado.", 404)
+
+    user.password_hash = hash_password(new_password)
+    user.is_active = True
+    user.status = "active"
+    user.last_login_at = now
+    invite.status = "accepted"
+    invite.accepted_at = now
+
+    raw_refresh = _issue_refresh_token(user.id)
+    record_audit_log(
+        "auth.invite_accepted",
+        "user",
+        user.id,
+        actor_user_id=user.id,
+        organization_id=invite.organization_id,
+    )
+    db.session.commit()
+
+    ctx = load_access_context(user.id)
+    access_token = _create_access_jwt(ctx)
+    return ctx, access_token, raw_refresh

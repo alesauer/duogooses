@@ -155,9 +155,9 @@ function AIProviderCard({ provider, isActive, onSettingsUpdated }: ProviderCardP
             <h3 className="text-base font-black uppercase tracking-wide text-slate-900">
               {provider.label}
             </h3>
-            {isActive && <Badge tone="brand">Provedor ativo</Badge>}
+            {isActive && <Badge tone="brand">Ativo</Badge>}
             {provider.has_api_key ? (
-              <Badge tone="sky">Chave cadastrada</Badge>
+              <Badge tone="sky">Chave configurada</Badge>
             ) : (
               <Badge tone="neutral">Sem chave</Badge>
             )}
@@ -175,15 +175,25 @@ function AIProviderCard({ provider, isActive, onSettingsUpdated }: ProviderCardP
 
         {provider.last_check_status === 'valid' && (
           <Badge tone="brand">
-            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /> Conexão validada
+            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+            Conexão validada
+            {provider.last_checked_at
+              ? ` (${new Date(provider.last_checked_at).toLocaleDateString('pt-BR')})`
+              : ''}
           </Badge>
         )}
         {provider.last_check_status === 'invalid' && (
           <Badge tone="coral">
-            <XCircle className="h-3.5 w-3.5" aria-hidden="true" /> Última validação falhou
+            <XCircle className="h-3.5 w-3.5" aria-hidden="true" /> Erro na última validação
           </Badge>
         )}
       </div>
+
+      {provider.last_check_status === 'invalid' && provider.last_check_message && (
+        <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-bold text-rose-700">
+          Último erro registrado: {provider.last_check_message}
+        </p>
+      )}
 
       <form onSubmit={handleSave} className="space-y-4">
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -218,7 +228,7 @@ function AIProviderCard({ provider, isActive, onSettingsUpdated }: ProviderCardP
                 onChange={(e) => setApiKeyInput(e.target.value)}
                 placeholder={
                   provider.has_api_key
-                    ? 'Chave cadastrada — cole uma nova para substituir'
+                    ? 'Chave configurada — cole uma nova para substituir'
                     : provider.key_placeholder
                 }
                 autoComplete="off"
@@ -246,7 +256,7 @@ function AIProviderCard({ provider, isActive, onSettingsUpdated }: ProviderCardP
             {provider.has_api_key && (
               <p className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-600">
                 <KeyRound className="h-3.5 w-3.5 text-[#58CC02]" aria-hidden="true" />
-                Chave cadastrada:{' '}
+                Chave configurada:{' '}
                 <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-800">
                   {provider.api_key_masked}
                 </code>
@@ -277,9 +287,7 @@ function AIProviderCard({ provider, isActive, onSettingsUpdated }: ProviderCardP
             <div className="space-y-0.5">
               <p>{feedback.text}</p>
               {typeof feedback.latencyMs === 'number' && feedback.latencyMs > 0 && (
-                <p className="text-[11px] font-bold opacity-80">
-                  Latência: {feedback.latencyMs} ms
-                </p>
+                <p className="text-[11px] font-bold opacity-80">Latência: {feedback.latencyMs} ms</p>
               )}
             </div>
           </div>
@@ -336,6 +344,14 @@ function AIProviderCard({ provider, isActive, onSettingsUpdated }: ProviderCardP
   );
 }
 
+const FEATURE_CAPABILITIES = [
+  { key: 'pedagogical_assistant', label: 'Assistente pedagógico', status: 'Disponível' },
+  { key: 'error_explanation', label: 'Explicações de erro', status: 'Disponível' },
+  { key: 'question_generation', label: 'Geração de rascunhos de questões', status: 'Disponível (com revisão)' },
+  { key: 'recommendations', label: 'Recomendações adaptativas via LLM', status: 'Planejada' },
+  { key: 'answer_analysis', label: 'Análise de respostas discursivas', status: 'Planejada' },
+];
+
 export function AdminAISettingsView() {
   const queryClient = useQueryClient();
   const [switchingLocal, setSwitchingLocal] = useState(false);
@@ -371,7 +387,8 @@ export function AdminAISettingsView() {
           Inteligência Artificial (Ganso IA)
         </h2>
         <p className="text-sm font-semibold text-slate-500">
-          Gerencie provedores, modelos e credenciais criptografadas de IA da plataforma.
+          Gerencie provedores (OpenAI, Gemini, DeepSeek), modelos, validação e credenciais
+          criptografadas.
         </p>
       </div>
 
@@ -380,7 +397,7 @@ export function AdminAISettingsView() {
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
           <div className="space-y-1">
             <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
-              Integração ativa
+              Provedor ativo
             </p>
             <p className="text-base font-black text-slate-900">
               {activeSlug !== 'local' && activeProviderMeta
@@ -401,7 +418,7 @@ export function AdminAISettingsView() {
                 disabled={switchingLocal}
                 onClick={handleUseLocalMode}
               >
-                {switchingLocal ? 'Alternando...' : 'Usar modo local'}
+                {switchingLocal ? 'Desativando...' : 'Desativar provedor externo'}
               </Button>
             )}
           </div>
@@ -410,21 +427,14 @@ export function AdminAISettingsView() {
         <div className="flex flex-wrap items-center gap-3 border-t border-slate-200/80 pt-3 text-[11px] font-bold text-slate-600">
           <span className="inline-flex items-center gap-1">
             <Globe className="h-3.5 w-3.5 text-[#1CB0F6]" aria-hidden="true" />
-            Escopo atual: Plataforma Global
+            Escopo: Plataforma Global
           </span>
           <span className="inline-flex items-center gap-1 text-slate-500">
             <Building2 className="h-3.5 w-3.5" aria-hidden="true" />
-            Arquitetura preparada para escopo por instituição futuramente
+            Preparado para escopo por instituição e controle de custos
           </span>
         </div>
       </Card>
-
-      {/* Security reminder */}
-      <div className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs font-semibold text-slate-600">
-        <strong className="font-extrabold text-slate-800">Segurança das credenciais:</strong> as
-        chaves de API ficam armazenadas apenas no backend com criptografia em repouso (Fernet),
-        nunca retornam integralmente ao navegador e nunca são gravadas em logs.
-      </div>
 
       {isLoading ? (
         <Card className="flex items-center justify-center gap-2 py-10 text-sm font-bold text-slate-500">
@@ -443,6 +453,24 @@ export function AdminAISettingsView() {
           ))}
         </div>
       )}
+
+      {/* Prepared Feature Routing Matrix */}
+      <Card className="space-y-3 p-4">
+        <h3 className="text-sm font-black text-slate-900">
+          Mapa de funcionalidades atendidas pelo Gateway IA
+        </h3>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {FEATURE_CAPABILITIES.map((f) => (
+            <div
+              key={f.key}
+              className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs"
+            >
+              <span className="font-bold text-slate-800">{f.label}</span>
+              <Badge tone={f.status === 'Planejada' ? 'neutral' : 'brand'}>{f.status}</Badge>
+            </div>
+          ))}
+        </div>
+      </Card>
     </div>
   );
 }

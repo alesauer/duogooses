@@ -2,6 +2,17 @@ import { apiFetch } from './client';
 import type {
   AchievementItem,
   ActiveSessionItem,
+  AdminAchievementDefinition,
+  AdminDashboardResponse,
+  AdminGamificationResponse,
+  AdminGamificationSettings,
+  AdminIntegrationsResponse,
+  AdminLevelDefinition,
+  AdminOrganizationDetail,
+  AdminOrganizationRow,
+  AdminPlatformSettingsResponse,
+  AdminUserDetail,
+  AdminUserRow,
   AIActiveProviderSlug,
   AIExplanationResponse,
   AIProviderSlug,
@@ -44,6 +55,12 @@ export const api = {
     apiFetch<{ message: string }>('/auth/password/forgot', {
       method: 'POST',
       body: { email },
+      skipAuth: true,
+    }),
+  acceptInvite: (body: { token: string; new_password: string }) =>
+    apiFetch<AuthResponse>('/auth/accept-invite', {
+      method: 'POST',
+      body,
       skipAuth: true,
     }),
 
@@ -486,17 +503,174 @@ export const api = {
     }>(`/analytics/classes/${classId}`),
 
   // Platform Administration
-  adminListUsers: (page = 1, perPage = 30) =>
-    apiFetch<{ items: UserProfile[]; total: number; page: number; per_page: number }>(
-      `/admin/users?page=${page}&per_page=${perPage}`,
+  adminGetDashboard: (params?: { days?: number; organization_id?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.days !== undefined) qs.set('days', String(params.days));
+    if (params?.organization_id) qs.set('organization_id', params.organization_id);
+    const q = qs.toString();
+    return apiFetch<AdminDashboardResponse>(`/admin/dashboard${q ? `?${q}` : ''}`);
+  },
+  adminListUsers: (params?: {
+    page?: number;
+    per_page?: number;
+    q?: string;
+    organization_id?: string;
+    role?: string;
+    status?: string;
+    days?: number;
+    sort?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    qs.set('page', String(params?.page ?? 1));
+    qs.set('per_page', String(params?.per_page ?? 20));
+    if (params?.q) qs.set('q', params.q);
+    if (params?.organization_id) qs.set('organization_id', params.organization_id);
+    if (params?.role) qs.set('role', params.role);
+    if (params?.status) qs.set('status', params.status);
+    if (params?.days) qs.set('days', String(params.days));
+    if (params?.sort) qs.set('sort', params.sort);
+    return apiFetch<{
+      items: AdminUserRow[];
+      total: number;
+      page: number;
+      per_page: number;
+      total_pages?: number;
+    }>(`/admin/users?${qs.toString()}`);
+  },
+  adminCreateUser: (body: {
+    full_name: string;
+    email: string;
+    organization_id?: string | null;
+    org_role?: 'org_admin' | 'teacher' | 'student';
+    global_roles?: RoleSlug[];
+    status?: 'active' | 'invited';
+    course_ids?: string[];
+    send_invite?: boolean;
+    password?: string;
+  }) => apiFetch<AdminUserRow>('/admin/users', { method: 'POST', body }),
+  adminGetUserDetail: (userId: string) => apiFetch<AdminUserDetail>(`/admin/users/${userId}`),
+  adminUpdateUser: (
+    userId: string,
+    body: {
+      full_name?: string;
+      status?: 'active' | 'suspended' | 'invited';
+      global_roles?: RoleSlug[];
+      memberships?: Array<{
+        organization_id: string;
+        role: 'org_admin' | 'teacher' | 'student';
+        status: 'active' | 'suspended';
+      }>;
+      course_ids?: string[];
+    },
+  ) => apiFetch<AdminUserDetail>(`/admin/users/${userId}`, { method: 'PATCH', body }),
+  adminSetUserStatus: (userId: string, status: 'active' | 'suspended') =>
+    apiFetch<{ id: string; status: string; is_active: boolean }>(`/admin/users/${userId}/status`, {
+      method: 'POST',
+      body: { status },
+    }),
+  adminSendUserInvite: (userId: string) =>
+    apiFetch<{ invite_id: string; invite_url: string; expires_at: string; message: string }>(
+      `/admin/users/${userId}/invite`,
+      { method: 'POST', body: {} },
     ),
+  adminResetUserAccess: (userId: string) =>
+    apiFetch<{ reset_url: string; expires_at: string; message: string }>(
+      `/admin/users/${userId}/reset-access`,
+      { method: 'POST', body: {} },
+    ),
+  adminAnonymizeUser: (userId: string) =>
+    apiFetch<{ message: string }>(`/admin/users/${userId}`, { method: 'DELETE' }),
   adminUpdateUserRoles: (userId: string, roles: RoleSlug[]) =>
     apiFetch<UserProfile>(`/admin/users/${userId}/roles`, {
       method: 'PATCH',
       body: { roles },
     }),
-  listAuditLogs: (page = 1, perPage = 30) =>
-    apiFetch<{ items: AuditLogItem[]; total: number; page: number; per_page: number }>(
-      `/audit-logs?page=${page}&per_page=${perPage}`,
-    ),
+
+  adminListOrganizations: (params?: {
+    page?: number;
+    per_page?: number;
+    q?: string;
+    status?: string;
+  }) => {
+    const qs = new URLSearchParams();
+    qs.set('page', String(params?.page ?? 1));
+    qs.set('per_page', String(params?.per_page ?? 20));
+    if (params?.q) qs.set('q', params.q);
+    if (params?.status) qs.set('status', params.status);
+    return apiFetch<{
+      items: AdminOrganizationRow[];
+      total: number;
+      page: number;
+      per_page: number;
+    }>(`/admin/organizations?${qs.toString()}`);
+  },
+  adminCreateOrganization: (body: {
+    name: string;
+    trade_name?: string;
+    identifier?: string;
+    cnpj?: string;
+    slug?: string;
+    description?: string;
+    logo_url?: string;
+    contact_email?: string;
+    contact_phone?: string;
+    timezone?: string;
+    status?: 'active' | 'suspended' | 'archived';
+  }) => apiFetch<AdminOrganizationRow>('/admin/organizations', { method: 'POST', body }),
+  adminGetOrganizationDetail: (orgId: string) =>
+    apiFetch<AdminOrganizationDetail>(`/admin/organizations/${orgId}`),
+  adminUpdateOrganization: (orgId: string, body: Record<string, unknown>) =>
+    apiFetch<AdminOrganizationRow>(`/admin/organizations/${orgId}`, { method: 'PATCH', body }),
+  adminSetOrganizationStatus: (orgId: string, status: 'active' | 'suspended' | 'archived') =>
+    apiFetch<AdminOrganizationRow>(`/admin/organizations/${orgId}/status`, {
+      method: 'POST',
+      body: { status },
+    }),
+
+  adminGetGamification: () => apiFetch<AdminGamificationResponse>('/admin/gamification'),
+  adminUpdateGamificationSettings: (body: Omit<AdminGamificationSettings, 'version' | 'updated_at'>) =>
+    apiFetch<AdminGamificationResponse>('/admin/gamification/settings', { method: 'PUT', body }),
+  adminUpdateGamificationLevels: (levels: AdminLevelDefinition[]) =>
+    apiFetch<AdminGamificationResponse>('/admin/gamification/levels', {
+      method: 'PUT',
+      body: { levels },
+    }),
+  adminCreateAchievement: (body: Omit<AdminAchievementDefinition, 'id' | 'slug'> & { slug?: string }) =>
+    apiFetch<AdminGamificationResponse>('/admin/gamification/achievements', {
+      method: 'POST',
+      body,
+    }),
+  adminUpdateAchievement: (achId: string, body: Partial<AdminAchievementDefinition>) =>
+    apiFetch<AdminGamificationResponse>(`/admin/gamification/achievements/${achId}`, {
+      method: 'PATCH',
+      body,
+    }),
+
+  adminGetPlatformSettings: () =>
+    apiFetch<AdminPlatformSettingsResponse>('/admin/platform-settings'),
+  adminUpdatePlatformSettings: (body: Record<string, unknown>) =>
+    apiFetch<AdminPlatformSettingsResponse>('/admin/platform-settings', { method: 'PUT', body }),
+  adminGetIntegrations: () => apiFetch<AdminIntegrationsResponse>('/admin/integrations'),
+
+  listAuditLogs: (params?: {
+    page?: number;
+    per_page?: number;
+    category?: string;
+    action?: string;
+    organization_id?: string;
+    actor_user_id?: string;
+    days?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    qs.set('page', String(params?.page ?? 1));
+    qs.set('per_page', String(params?.per_page ?? 25));
+    if (params?.category) qs.set('category', params.category);
+    if (params?.action) qs.set('action', params.action);
+    if (params?.organization_id) qs.set('organization_id', params.organization_id);
+    if (params?.actor_user_id) qs.set('actor_user_id', params.actor_user_id);
+    if (params?.days) qs.set('days', String(params.days));
+    return apiFetch<{ items: AuditLogItem[]; total: number; page: number; per_page: number }>(
+      `/audit-logs?${qs.toString()}`,
+    );
+  },
 };

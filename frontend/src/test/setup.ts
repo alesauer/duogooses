@@ -28,6 +28,14 @@ if (typeof Node !== 'undefined' && !(Node.prototype as unknown as { getClientRec
     }) as unknown as DOMRectList;
 }
 
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+
 afterEach(() => {
   cleanup();
 });

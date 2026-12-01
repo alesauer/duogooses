@@ -394,12 +394,268 @@ export interface ActiveSessionItem {
 export interface AuditLogItem {
   id: string;
   actor_user_id: string | null;
+  actor_name?: string;
+  actor_email?: string;
   organization_id: string | null;
+  organization_name?: string;
   action: string;
+  category?: string;
   resource_type: string;
   resource_id: string | null;
   metadata: Record<string, unknown>;
+  ip_address?: string;
   created_at: string;
+}
+
+export interface AdminDashboardResponse {
+  period_days: number;
+  kpis: {
+    total_users: number;
+    active_users: number;
+    suspended_users: number;
+    invited_users: number;
+    new_users_period: number;
+    pending_invites: number;
+    total_organizations: number;
+    recent_organizations: number;
+    total_courses: number;
+    published_courses: number;
+    total_subjects: number;
+    published_subjects: number;
+    total_lessons: number;
+    published_lessons: number;
+  };
+  users_by_role: Array<{ role: RoleSlug; label: string; count: number }>;
+  recent_activities: Array<{
+    id: string;
+    action: string;
+    resource_type: string;
+    resource_id: string | null;
+    actor_name: string;
+    created_at: string;
+  }>;
+  ai_status: {
+    active_provider: string;
+    active_model: string;
+    configured_count: number;
+    last_check_status: string;
+  };
+  integrations_status: Array<{
+    provider: string;
+    label: string;
+    status: string;
+  }>;
+}
+
+export interface AdminUserOrgMembership {
+  organization_id: string;
+  organization_name: string;
+  role: 'org_admin' | 'teacher' | 'student';
+  status: string;
+}
+
+export interface AdminUserRow {
+  id: string;
+  email: string;
+  full_name: string;
+  avatar_url: string | null;
+  timezone: string;
+  roles: RoleSlug[];
+  effective_roles: RoleSlug[];
+  organizations: AdminUserOrgMembership[];
+  status: 'active' | 'suspended' | 'invited';
+  is_active: boolean;
+  has_pending_invite: boolean;
+  last_login_at: string | null;
+  created_at: string;
+  invite_url?: string | null;
+  invite_expires_at?: string | null;
+}
+
+export interface AdminUserDetail extends AdminUserRow {
+  courses: Array<{ id: string; title: string; code: string; status: string }>;
+  invites: Array<{
+    id: string;
+    status: string;
+    expires_at: string;
+    accepted_at: string | null;
+    created_at: string;
+  }>;
+  activity_summary: {
+    total_xp: number;
+    completed_lessons: number;
+  };
+  audit_history: Array<{
+    id: string;
+    action: string;
+    resource_type: string;
+    metadata: Record<string, unknown>;
+    created_at: string;
+  }>;
+}
+
+export interface AdminOrganizationRow {
+  id: string;
+  name: string;
+  trade_name: string;
+  identifier: string;
+  cnpj: string;
+  slug: string;
+  description: string;
+  logo_url: string;
+  contact_email: string;
+  contact_phone: string;
+  timezone: string;
+  status: 'active' | 'suspended' | 'archived';
+  is_active: boolean;
+  settings: Record<string, unknown>;
+  users_count?: number;
+  courses_count?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminOrganizationDetail {
+  organization: AdminOrganizationRow;
+  summary: {
+    total_users: number;
+    admins_count: number;
+    teachers_count: number;
+    students_count: number;
+    pending_invites_count: number;
+    courses_count: number;
+    subjects_count: number;
+    published_subjects_count: number;
+  };
+  users: Array<{
+    user_id: string;
+    full_name: string;
+    email: string;
+    role: string;
+    status: string;
+    membership_status: string;
+    created_at: string;
+  }>;
+  admins: Array<{
+    user_id: string;
+    full_name: string;
+    email: string;
+    role: string;
+    status: string;
+    membership_status: string;
+    created_at: string;
+  }>;
+  pending_invites: Array<{
+    id: string;
+    email: string;
+    expires_at: string;
+    created_at: string;
+  }>;
+  courses: Array<{
+    id: string;
+    title: string;
+    code: string;
+    status: string;
+    created_at: string;
+  }>;
+  audit_logs: Array<{
+    id: string;
+    action: string;
+    resource_type: string;
+    resource_id: string | null;
+    metadata: Record<string, unknown>;
+    created_at: string;
+  }>;
+}
+
+export interface AdminGamificationSettings {
+  version: number;
+  xp_easy: number;
+  xp_medium: number;
+  xp_hard: number;
+  xp_lesson_complete: number;
+  xp_accuracy_bonus: number;
+  xp_streak_bonus: number;
+  xp_daily_cap: number;
+  anti_farming_cooldown_hours: number;
+  default_timezone: string;
+  streak_min_xp_per_day: number;
+  streak_default_freezes: number;
+  updated_at: string | null;
+}
+
+export interface AdminLevelDefinition {
+  level: number;
+  name: string;
+  min_xp: number;
+  description: string;
+  badge_icon: string;
+}
+
+export interface AdminAchievementDefinition {
+  id: string;
+  slug: string;
+  title: string;
+  description: string;
+  icon: string;
+  criteria_type: 'lessons_completed' | 'streak_days' | 'total_xp' | 'perfect_lessons';
+  criteria_threshold: number;
+  xp_reward: number;
+  is_active: boolean;
+  display_order: number;
+}
+
+export interface AdminGamificationResponse {
+  settings: AdminGamificationSettings;
+  levels: AdminLevelDefinition[];
+  achievements: AdminAchievementDefinition[];
+}
+
+export interface AdminPlatformSettingsResponse {
+  general: {
+    platform_name: string;
+    logo_url: string;
+    primary_color: string;
+    institutional_info: string;
+  };
+  security: {
+    password_min_length: number;
+    session_max_days: number;
+    allow_self_registration: boolean;
+  };
+  ai: {
+    ai_daily_user_limit: number;
+    ai_feature_routing: Record<string, string>;
+  };
+  learning: Record<string, unknown>;
+  capabilities: Record<string, 'available' | 'in_development' | 'planned'>;
+  updated_at: string | null;
+}
+
+export interface AdminIntegrationsResponse {
+  kiwify: {
+    provider: string;
+    name: string;
+    status: string;
+    description: string;
+    architecture_flow: string[];
+    supported_events: string[];
+    webhook_endpoint_planned: string;
+    mappings: Array<{
+      id: string;
+      external_product_id: string;
+      external_product_name: string;
+      degree_program_id: string | null;
+      course_title: string;
+      is_active: boolean;
+    }>;
+  };
+  other_integrations: Array<{
+    provider: string;
+    name: string;
+    status: string;
+    description: string;
+  }>;
 }
 
 export interface MasteryItem {

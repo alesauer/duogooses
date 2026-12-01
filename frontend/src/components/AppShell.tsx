@@ -13,6 +13,7 @@ import { BottomNavigation, ResponsiveSidebar } from './learning-ui/Navigation';
 export function AppShell() {
   const location = useLocation();
   const isFullWidthStudio = location.pathname.startsWith('/builder');
+  const isWideAdmin = location.pathname.startsWith('/admin');
   const user = useAuthStore((s) => s.user);
   const online = useOnlineStatus();
   const queryClient = useQueryClient();
@@ -61,7 +62,9 @@ export function AppShell() {
             className={
               isFullWidthStudio
                 ? 'flex w-full max-w-none items-center justify-between gap-3'
-                : 'mx-auto flex max-w-5xl items-center justify-between gap-3'
+                : isWideAdmin
+                  ? 'mx-auto flex max-w-7xl items-center justify-between gap-3'
+                  : 'mx-auto flex max-w-5xl items-center justify-between gap-3'
             }
           >
             <div className="flex items-center gap-2 md:hidden">
@@ -109,7 +112,9 @@ export function AppShell() {
           className={
             isFullWidthStudio
               ? 'flex min-h-0 w-full max-w-none min-w-0 flex-1 flex-col p-0 pb-16 md:pb-0'
-              : 'mx-auto w-full max-w-5xl flex-1 px-4 py-5 pb-24 md:px-8 md:py-7 md:pb-10'
+              : isWideAdmin
+                ? 'mx-auto w-full max-w-7xl flex-1 px-4 py-5 pb-24 md:px-8 md:py-7 md:pb-10'
+                : 'mx-auto w-full max-w-5xl flex-1 px-4 py-5 pb-24 md:px-8 md:py-7 md:pb-10'
           }
         >
           <Outlet />

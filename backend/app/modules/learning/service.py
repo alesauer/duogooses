@@ -18,11 +18,9 @@ from app.modules.content.service import (
     serialize_student_lesson,
 )
 from app.modules.gamification.service import (
-    DIFFICULTY_BASE_XP,
-    LESSON_ACCURACY_BONUS_XP,
-    LESSON_COMPLETE_XP,
     advance_missions_and_achievements,
     award_xp_idempotent,
+    get_active_gamification_rules,
     get_gamification_profile,
     update_user_streak,
 )
@@ -189,8 +187,11 @@ def submit_activity_attempt(
 
     xp_awarded = 0
     if grade.is_correct:
+        rules = get_active_gamification_rules()
         base_xp = (
-            av.xp_reward if av.xp_reward is not None else DIFFICULTY_BASE_XP.get(av.difficulty, 15)
+            av.xp_reward
+            if av.xp_reward is not None
+            else int(rules["difficulty_xp"].get(av.difficulty, 15))
         )
         xp_awarded = award_xp_idempotent(
             user_id=ctx.user_id,
@@ -315,13 +316,14 @@ def complete_lesson_session(
         db.session.flush()
 
         lesson_row = db.session.get(Lesson, session.lesson_id)
+        rules = get_active_gamification_rules()
         # Idempotent lesson completion bonus (anti-farming cooldown protects against spam replays)
         bonus_xp += award_xp_idempotent(
             user_id=ctx.user_id,
             amount=(
                 lesson_row.xp_reward
                 if lesson_row is not None and lesson_row.xp_reward is not None
-                else LESSON_COMPLETE_XP
+                else int(rules["xp_lesson_complete"])
             ),
             source_type="lesson_complete",
             source_id=str(session.lesson_id),
@@ -331,7 +333,7 @@ def complete_lesson_session(
         if score_pct >= 80.0:
             bonus_xp += award_xp_idempotent(
                 user_id=ctx.user_id,
-                amount=LESSON_ACCURACY_BONUS_XP,
+                amount=int(rules["xp_accuracy_bonus"]),
                 source_type="lesson_accuracy_bonus",
                 source_id=str(session.lesson_id),
                 idempotency_key=f"lesson_accuracy:{session.id}",

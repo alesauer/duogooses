@@ -48,8 +48,10 @@ Um usuário pode possuir **papéis globais** (`user_roles`) e/ou **papéis por o
 | **Criar organização** (`POST /organizations`) | Sim | Sim | Não | Não |
 | **Editar organização e adicionar/gerir membros** (`PATCH /organizations/<id>`, `POST .../members`) | Sim (global) | Sim (sua org) | Não | Não |
 | **Consultar logs de auditoria** (`GET /api/v1/audit-logs`) | Sim (todos) | Sim (sua org) | Não | Não |
-| **Configurar Ganso IA — provedor/modelo e chaves criptografadas** (`GET/PUT /api/v1/ai/settings`, `POST /api/v1/ai/settings/validate`) | Sim | Não | Não | Não |
-| **Listar todos os usuários e alterar papéis globais** (`GET /admin/users`, `PATCH /admin/users/<id>/roles`) | Sim | Não | Não | Não |
+| **Dashboard e gestão de usuários com escopo** (`/api/v1/admin/dashboard`, `/api/v1/admin/users*`) | Sim (global) | Sim (sua org; sem `platform_admin`) | Não | Não |
+| **Gestão completa de instituições e detalhes** (`/api/v1/admin/organizations*`) | Sim (criar + gerir todas) | Sim (gerir sua org) | Não | Não |
+| **Configurar Ganso IA, Gamificação, Plataforma e Integrações** (`/api/v1/ai/settings*`, `/api/v1/admin/gamification*`, `/platform-settings`, `/integrations`) | Sim | Não | Não | Não |
+| **Alterar papéis globais** (`PATCH /admin/users/<id>/roles`) | Sim | Não | Não | Não |
 
 > **Regra de validação**: as verificações no frontend (`isAuthorUser`, `isAdminPublisher` em `frontend/src/stores/authStore.ts`) servem apenas para UX/navegação; toda autorização é revalidada obrigatoriamente no backend (`@require_auth`, `@require_roles` e métodos de `UserAccessContext`).
 

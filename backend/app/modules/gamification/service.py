@@ -12,6 +12,7 @@ from app.extensions import db
 from app.modules.auth.models import User
 from app.modules.gamification.models import (
     Achievement,
+    GamificationSetting,
     LevelDefinition,
     Mission,
     MissionProgress,
@@ -28,6 +29,53 @@ DIFFICULTY_BASE_XP: dict[str, int] = {
 LESSON_COMPLETE_XP = 25
 LESSON_ACCURACY_BONUS_XP = 10
 ANTI_FARMING_COOLDOWN_HOURS = 12
+
+
+def get_or_create_gamification_settings() -> GamificationSetting:
+    setting = db.session.scalar(
+        select(GamificationSetting).where(GamificationSetting.scope == "platform")
+    )
+    if setting is None:
+        setting = GamificationSetting(scope="platform")
+        db.session.add(setting)
+        db.session.flush()
+    return setting
+
+
+def get_active_gamification_rules() -> dict[str, Any]:
+    """Reads admin-configured XP and streak rules with safe fallback defaults."""
+    setting = db.session.scalar(
+        select(GamificationSetting).where(GamificationSetting.scope == "platform")
+    )
+    if setting is None:
+        return {
+            "version": 1,
+            "difficulty_xp": dict(DIFFICULTY_BASE_XP),
+            "xp_lesson_complete": LESSON_COMPLETE_XP,
+            "xp_accuracy_bonus": LESSON_ACCURACY_BONUS_XP,
+            "xp_streak_bonus": 15,
+            "xp_daily_cap": 500,
+            "anti_farming_cooldown_hours": ANTI_FARMING_COOLDOWN_HOURS,
+            "default_timezone": "America/Sao_Paulo",
+            "streak_min_xp_per_day": 10,
+            "streak_default_freezes": 1,
+        }
+    return {
+        "version": setting.version,
+        "difficulty_xp": {
+            "easy": setting.xp_easy,
+            "medium": setting.xp_medium,
+            "hard": setting.xp_hard,
+        },
+        "xp_lesson_complete": setting.xp_lesson_complete,
+        "xp_accuracy_bonus": setting.xp_accuracy_bonus,
+        "xp_streak_bonus": setting.xp_streak_bonus,
+        "xp_daily_cap": setting.xp_daily_cap,
+        "anti_farming_cooldown_hours": setting.anti_farming_cooldown_hours,
+        "default_timezone": setting.default_timezone,
+        "streak_min_xp_per_day": setting.streak_min_xp_per_day,
+        "streak_default_freezes": setting.streak_default_freezes,
+    }
 
 
 def ensure_gamification_catalog() -> None:
@@ -160,19 +208,22 @@ def award_xp_idempotent(
     if existing is not None:
         return 0
 
-    # Anti-farming repetition rule (RF-056): block rapid XP farming on the same source within 12h
+    # Anti-farming repetition rule (RF-056): block rapid XP farming on the same source
     if apply_cooldown and source_id:
-        cutoff = utcnow() - timedelta(hours=ANTI_FARMING_COOLDOWN_HOURS)
-        recent = db.session.scalar(
-            select(XPTransaction.id).where(
-                XPTransaction.user_id == user_id,
-                XPTransaction.source_type == source_type,
-                XPTransaction.source_id == source_id,
-                XPTransaction.created_at >= cutoff,
+        rules = get_active_gamification_rules()
+        cooldown_hours = max(0, int(rules["anti_farming_cooldown_hours"]))
+        if cooldown_hours > 0:
+            cutoff = utcnow() - timedelta(hours=cooldown_hours)
+            recent = db.session.scalar(
+                select(XPTransaction.id).where(
+                    XPTransaction.user_id == user_id,
+                    XPTransaction.source_type == source_type,
+                    XPTransaction.source_id == source_id,
+                    XPTransaction.created_at >= cutoff,
+                )
             )
-        )
-        if recent is not None:
-            return 0
+            if recent is not None:
+                return 0
 
     tx = XPTransaction(
         user_id=user_id,

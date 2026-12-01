@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -27,14 +27,21 @@ type LoginValues = z.infer<typeof loginSchema>;
 type RegisterValues = z.infer<typeof registerSchema>;
 
 export function AuthPage() {
-  const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
+  const [searchParams] = useSearchParams();
+  const inviteToken = searchParams.get('invite') || '';
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'invite'>(
+    inviteToken ? 'invite' : 'login',
+  );
   const [serverError, setServerError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
   const [forgotEmail, setForgotEmail] = useState('');
+  const [invitePassword, setInvitePassword] = useState('');
+  const [inviteConfirm, setInviteConfirm] = useState('');
   const [busy, setBusy] = useState(false);
 
   const login = useAuthStore((s) => s.login);
   const registerUser = useAuthStore((s) => s.register);
+  const setSession = useAuthStore((s) => s.setSession);
   const navigate = useNavigate();
 
   const loginForm = useForm<LoginValues>({ resolver: zodResolver(loginSchema) });
@@ -76,6 +83,29 @@ export function AuthPage() {
       setInfoMessage(res.message);
     } catch (err) {
       setServerError(err instanceof ApiError ? err.message : 'Erro ao solicitar recuperação.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onAcceptInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setServerError(null);
+    if (invitePassword.length < 8) {
+      setServerError('A senha precisa ter pelo menos 8 caracteres.');
+      return;
+    }
+    if (invitePassword !== inviteConfirm) {
+      setServerError('A confirmação de senha não confere.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.acceptInvite({ token: inviteToken, new_password: invitePassword });
+      setSession(res.user, res.access_token, res.csrf_token);
+      navigate('/', { replace: true });
+    } catch (err) {
+      setServerError(err instanceof ApiError ? err.message : 'Convite inválido ou expirado.');
     } finally {
       setBusy(false);
     }
@@ -274,6 +304,38 @@ export function AuthPage() {
               >
                 Voltar para login
               </button>
+            </form>
+          )}
+
+          {mode === 'invite' && (
+            <form onSubmit={onAcceptInvite} className="space-y-4">
+              <div className="space-y-1">
+                <h2 className="text-base font-black text-slate-900">Ativar convite de acesso</h2>
+                <p className="text-xs font-semibold text-slate-600">
+                  Defina sua senha pessoal (mínimo 8 caracteres) para concluir seu cadastro.
+                </p>
+              </div>
+              <Input
+                type="password"
+                required
+                minLength={8}
+                autoComplete="new-password"
+                placeholder="Crie sua senha"
+                value={invitePassword}
+                onChange={(e) => setInvitePassword(e.target.value)}
+              />
+              <Input
+                type="password"
+                required
+                minLength={8}
+                autoComplete="new-password"
+                placeholder="Confirme sua senha"
+                value={inviteConfirm}
+                onChange={(e) => setInviteConfirm(e.target.value)}
+              />
+              <Button type="submit" variant="brand" size="lg" className="w-full" disabled={busy}>
+                {busy ? 'Ativando conta...' : 'Ativar conta e entrar'}
+              </Button>
             </form>
           )}
         </Card>

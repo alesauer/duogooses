@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import timedelta
 from typing import Any
 
 from flask import current_app, jsonify, request
@@ -25,7 +26,7 @@ from app.core.security import (
 )
 from app.core.time import isoformat_utc, safe_zoneinfo, utcnow
 from app.extensions import db
-from app.modules.auth.models import AuditLog, RefreshToken, User, UserRole
+from app.modules.auth.models import AuditLog, Organization, RefreshToken, User, UserRole
 from app.modules.auth.service import DEFAULT_PREFERENCES, serialize_user
 
 users_blp = Blueprint(
@@ -294,22 +295,6 @@ def delete_my_account():
     return jsonify({"message": "Conta desativada e dados pessoais anonimizados."}), 200
 
 
-@users_blp.route("/admin/users", methods=["GET"])
-@require_roles("platform_admin")
-def admin_list_users():
-    page, per_page = parse_pagination()
-    total = db.session.scalar(select(func.count(User.id)).where(User.deleted_at.is_(None))) or 0
-    rows = db.session.scalars(
-        select(User)
-        .where(User.deleted_at.is_(None))
-        .order_by(User.created_at.desc())
-        .offset((page - 1) * per_page)
-        .limit(per_page)
-    ).all()
-    items = [serialize_user(load_access_context(u.id)) for u in rows]
-    return jsonify(paginated_payload(items, total, page, per_page)), 200
-
-
 @users_blp.route("/admin/users/<user_id>/roles", methods=["PATCH"])
 @require_roles("platform_admin")
 def admin_update_user_roles(user_id: str):
@@ -350,16 +335,18 @@ def admin_update_user_roles(user_id: str):
 def list_audit_logs():
     ctx = get_current_access()
     page, per_page = parse_pagination()
-    org_filter_raw = request.args.get("organization_id")
+    org_filter_raw = request.args.get("organization_id", "").strip()
+    actor_filter_raw = request.args.get("actor_user_id", "").strip()
+    category_filter = request.args.get("category", "").strip().lower()
+    action_filter = request.args.get("action", "").strip()
+    days = request.args.get("days", default=0, type=int) or 0
 
     query = select(AuditLog)
-    count_query = select(func.count(AuditLog.id))
 
     if ctx.is_platform_admin:
         if org_filter_raw:
             org_id = parse_uuid(org_filter_raw, "organization_id")
             query = query.where(AuditLog.organization_id == org_id)
-            count_query = count_query.where(AuditLog.organization_id == org_id)
     else:
         admin_org_ids = [oid for oid, role in ctx.org_roles.items() if role == "org_admin"]
         if not admin_org_ids:
@@ -369,25 +356,66 @@ def list_audit_logs():
             if org_id not in admin_org_ids:
                 raise AppError("FORBIDDEN", "Acesso negado aos logs desta organização.", 403)
             query = query.where(AuditLog.organization_id == org_id)
-            count_query = count_query.where(AuditLog.organization_id == org_id)
         else:
             query = query.where(AuditLog.organization_id.in_(admin_org_ids))
-            count_query = count_query.where(AuditLog.organization_id.in_(admin_org_ids))
 
-    total = db.session.scalar(count_query) or 0
+    if actor_filter_raw:
+        actor_id = parse_uuid(actor_filter_raw, "actor_user_id")
+        query = query.where(AuditLog.actor_user_id == actor_id)
+
+    if category_filter:
+        query = query.where(AuditLog.action.ilike(f"{category_filter}.%"))
+
+    if action_filter:
+        query = query.where(AuditLog.action.ilike(f"%{action_filter}%"))
+
+    if days > 0:
+        query = query.where(AuditLog.created_at >= utcnow() - timedelta(days=min(days, 365)))
+
+    total = int(db.session.scalar(select(func.count()).select_from(query.subquery())) or 0)
     rows = db.session.scalars(
         query.order_by(AuditLog.created_at.desc()).offset((page - 1) * per_page).limit(per_page)
     ).all()
+
+    actor_ids = {r.actor_user_id for r in rows if r.actor_user_id}
+    org_ids = {r.organization_id for r in rows if r.organization_id}
+    actor_map = (
+        {
+            u.id: (u.full_name, u.email)
+            for u in db.session.scalars(select(User).where(User.id.in_(actor_ids))).all()
+        }
+        if actor_ids
+        else {}
+    )
+    org_map = (
+        {
+            o.id: o.name
+            for o in db.session.scalars(
+                select(Organization).where(Organization.id.in_(org_ids))
+            ).all()
+        }
+        if org_ids
+        else {}
+    )
 
     items: list[dict[str, Any]] = [
         {
             "id": str(r.id),
             "actor_user_id": str(r.actor_user_id) if r.actor_user_id else None,
+            "actor_name": actor_map.get(r.actor_user_id, ("Sistema", ""))[0]
+            if r.actor_user_id
+            else "Sistema",
+            "actor_email": actor_map.get(r.actor_user_id, ("Sistema", ""))[1]
+            if r.actor_user_id
+            else "",
             "organization_id": str(r.organization_id) if r.organization_id else None,
+            "organization_name": org_map.get(r.organization_id, "") if r.organization_id else "",
             "action": r.action,
+            "category": r.action.split(".", 1)[0] if "." in r.action else "system",
             "resource_type": r.resource_type,
             "resource_id": r.resource_id,
             "metadata": r.metadata_json,
+            "ip_address": r.ip_address or "",
             "created_at": isoformat_utc(r.created_at),
         }
         for r in rows

@@ -13,6 +13,7 @@ from app.core.errors import (
 )
 from app.extensions import api, cors, db, jwt, limiter
 from app.modules.adaptive.routes import adaptive_blp
+from app.modules.admin.routes import admin_blp
 from app.modules.ai_tutor.routes import ai_blp
 from app.modules.analytics.routes import analytics_blp
 from app.modules.auth.routes import auth_blp
@@ -69,6 +70,7 @@ def create_app(config_override: dict[str, Any] | None = None) -> Flask:
     api.register_blueprint(sync_blp)
     api.register_blueprint(ai_blp)
     api.register_blueprint(analytics_blp)
+    api.register_blueprint(admin_blp)
 
     return app
 

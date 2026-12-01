@@ -1,8 +1,21 @@
 # Session Handoff
 
-Data: 2026-11-30 (Reorganização Mobile-First: Perfil Pessoal, Administração/Ganso IA e Estudar/Downloads)
+Data: 2026-12-01 (Evolução Completa do Módulo de Administração SaaS — Mobile First)
 
 ## Estado Atual (CONFIRMADO)
+
+- **Módulo de Administração SaaS Completo (`/admin/*` + `backend/app/modules/admin/`) — CONFIRMADO**:
+  - **Migration `0010_admin_platform_evolution.py`**: aditiva e reversível (aplicada no banco preservado `duogooses`), adicionando `users.status/last_login_at`, metadados/status em `organizations`, `user_invites`, `gamification_settings`, `platform_settings`, `integration_configs` e `commercial_product_mappings` (Kiwify-ready).
+  - **8 Seções Administrativas Mobile-First (`AdminPage.tsx`, `max-w-7xl` no desktop, lista-para-tela no smartphone)**:
+    1. **Visão geral (`AdminDashboardView.tsx`)**: KPIs reais do PostgreSQL, gráfico Donut Recharts de usuários por perfil, atividades recentes, convites pendentes, status de IA e integrações.
+    2. **Usuários (`AdminUsersView.tsx`)**: busca/filtros/ordenação/paginação server-side, tabela desktop + cards mobile, wizard `+ Novo usuário` em 4 abas com convite temporário 72h (`POST /api/v1/auth/accept-invite` em `AuthPage.tsx`), drawer de detalhes e ações completas com isolamento multi-tenant e anti-elevação de privilégio.
+    3. **Instituições (`AdminOrganizationsView.tsx`)**: CRUD completo com unicidade de `slug`/`identifier`, suspensão/arquivamento sem apagar dados e página de detalhes em 6 abas (`Visão geral`, `Usuários`, `Cursos`, `Configurações`, `Administradores`, `Auditoria`).
+    4. **Gamificação (`AdminGamificationView.tsx`)**: 4 abas (`XP`, `Níveis`, `Streak`, `Conquistas`) persistidas no PostgreSQL e consumidas pelo motor de gamificação no backend com versionamento e auditoria.
+    5. **Inteligência Artificial (`AdminAISettingsView.tsx`)**: OpenAI, Google Gemini e DeepSeek com chaves criptografadas, validação ao vivo, erros registrados e mapa de funcionalidades do Gateway IA.
+    6. **Integrações (`AdminIntegrationsView.tsx`)**: central com fluxo conceitual Kiwify preparado (`Produto Kiwify → Mapeamento Comercial → Curso DuoGooses → Disciplinas e Trilhas → Acesso do Aluno`), SMTP e S3.
+    7. **Configurações (`AdminPlatformSettingsView.tsx`)**: central categorizada com persistência real (`Geral`, `Segurança`, `Limites IA`) e rótulos transparentes (`Disponível` vs `Planejada`).
+    8. **Auditoria (`AdminAuditView.tsx`)**: filtros por categoria, operação, período e instituição, paginação server-side, nomes resolvidos e diffs expansíveis.
+  - **Qualidade verificada**: Backend `ruff` limpo + `pytest` **`27/27`** em `duogooses_test`; Frontend `tsc --noEmit`, `eslint` (0 erros), Vitest **`30/30`** e build PWA no Docker.
 
 - **Reorganização Arquitetural de Perfil, Administração e Conteúdos Baixados — CONFIRMADO**:
   - **Perfil (`/profile`, `/profile/:section`, `/profile/achievements`) — Estritamente Pessoal**:

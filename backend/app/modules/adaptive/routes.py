@@ -18,9 +18,9 @@ from app.modules.adaptive.service import (
 )
 from app.modules.content.models import ActivityVersion
 from app.modules.gamification.service import (
-    DIFFICULTY_BASE_XP,
     advance_missions_and_achievements,
     award_xp_idempotent,
+    get_active_gamification_rules,
     update_user_streak,
 )
 from app.modules.learning.grader import grade_activity
@@ -100,7 +100,8 @@ def submit_review_attempt():
     xp_awarded = 0
     if result.is_correct:
         # Reviews grant 50% of base XP (ADR-012)
-        review_xp = max(5, DIFFICULTY_BASE_XP.get(av.difficulty, 15) // 2)
+        rules = get_active_gamification_rules()
+        review_xp = max(5, int(rules["difficulty_xp"].get(av.difficulty, 15)) // 2)
         xp_awarded = award_xp_idempotent(
             user_id=ctx.user_id,
             amount=review_xp,

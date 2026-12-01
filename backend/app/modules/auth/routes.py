@@ -9,6 +9,7 @@ from app.core.errors import AppError
 from app.core.security import generate_opaque_token, parse_uuid, verify_csrf_for_cookie_refresh
 from app.extensions import limiter
 from app.modules.auth.service import (
+    accept_invite_with_token,
     authenticate_user,
     create_password_reset_request,
     register_user,
@@ -175,3 +176,14 @@ def password_reset():
     payload = ResetPasswordRequest.model_validate(request.get_json(silent=True) or {})
     reset_password_with_token(raw_token=payload.token, new_password=payload.new_password)
     return jsonify({"message": "Senha redefinida com sucesso."}), 200
+
+
+@auth_blp.route("/accept-invite", methods=["POST"])
+@limiter.limit("10 per minute")
+def accept_invite():
+    payload = ResetPasswordRequest.model_validate(request.get_json(silent=True) or {})
+    ctx, access_token, refresh_token = accept_invite_with_token(
+        raw_token=payload.token,
+        new_password=payload.new_password,
+    )
+    return _build_auth_response(ctx, access_token, refresh_token, status_code=200)
