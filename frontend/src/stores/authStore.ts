@@ -121,3 +121,8 @@ export function isAdminPublisher(user: UserProfile | null): boolean {
   if (user.roles.some((r) => r === 'platform_admin' || r === 'org_admin')) return true;
   return user.organizations.some((o) => o.role === 'org_admin');
 }
+
+export function isPlatformAdmin(user: UserProfile | null): boolean {
+  if (!user) return false;
+  return user.roles.includes('platform_admin');
+}

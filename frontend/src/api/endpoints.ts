@@ -1,7 +1,11 @@
 import { apiFetch } from './client';
 import type {
   AchievementItem,
+  AIActiveProviderSlug,
   AIExplanationResponse,
+  AIProviderSlug,
+  AISettingsResponse,
+  AIValidateKeyResponse,
   AnalyticsOverview,
   AttemptResponse,
   AuthorActivity,
@@ -115,6 +119,21 @@ export const api = {
       suggestions: Array<Record<string, unknown>>;
       saved_drafts: AuthorActivity[];
     }>('/ai/suggest-activities', { method: 'POST', body }),
+
+  // Ganso IA — Platform Admin Configuration
+  getAISettings: () => apiFetch<AISettingsResponse>('/ai/settings'),
+  updateAISettings: (body: {
+    provider: AIActiveProviderSlug;
+    model?: string;
+    api_key?: string;
+    clear_api_key?: boolean;
+  }) => apiFetch<AISettingsResponse>('/ai/settings', { method: 'PUT', body }),
+  validateAIKey: (body: {
+    provider: AIProviderSlug;
+    model?: string;
+    api_key?: string;
+    save_if_valid?: boolean;
+  }) => apiFetch<AIValidateKeyResponse>('/ai/settings/validate', { method: 'POST', body }),
 
   // Content Builder (Admin / Teacher)
   builderListSubjects: () => apiFetch<{ items: SubjectSummary[] }>('/builder/subjects?per_page=100'),

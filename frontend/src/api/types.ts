@@ -445,6 +445,50 @@ export interface AIExplanationResponse {
   };
 }
 
+export type AIProviderSlug = 'openai' | 'gemini' | 'deepseek';
+export type AIActiveProviderSlug = AIProviderSlug | 'local';
+
+export interface AIProviderModelOption {
+  id: string;
+  label: string;
+}
+
+export interface AIProviderConfigItem {
+  id: AIProviderSlug;
+  label: string;
+  default_model: string;
+  models: AIProviderModelOption[];
+  key_placeholder: string;
+  docs_url: string;
+  has_api_key: boolean;
+  api_key_masked: string;
+  selected_model: string;
+  last_check_status: 'valid' | 'invalid' | 'unchecked';
+  last_check_message: string;
+  last_checked_at: string | null;
+}
+
+export interface AISettingsResponse {
+  active_provider: AIActiveProviderSlug;
+  active_model: string;
+  providers: AIProviderConfigItem[];
+  updated_at: string | null;
+}
+
+export interface AIValidateKeyResponse {
+  validation: {
+    valid: boolean;
+    provider: AIProviderSlug;
+    model: string;
+    status_code: number | null;
+    latency_ms: number;
+    message: string;
+    error_code: string | null;
+    checked_at: string;
+  };
+  settings: AISettingsResponse;
+}
+
 export interface AnalyticsOverview {
   kpis: {
     subjects_count: number;

@@ -8,6 +8,7 @@ from flask_smorest import Blueprint
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from app.core.crypto import decrypt_secret, encrypt_secret, mask_api_key
 from app.core.errors import AppError
 from app.core.security import (
     get_current_access,
@@ -18,8 +19,14 @@ from app.core.security import (
 )
 from app.core.time import utcnow
 from app.extensions import db, limiter
-from app.modules.ai_tutor.models import AIInteraction
-from app.modules.ai_tutor.providers import get_ai_provider
+from app.modules.ai_tutor.models import AIInteraction, AIProviderSetting
+from app.modules.ai_tutor.providers import (
+    PROVIDER_ORDER,
+    SUPPORTED_AI_PROVIDERS,
+    get_ai_provider,
+    resolve_provider_model,
+    validate_provider_api_key,
+)
 from app.modules.content.models import Activity, ActivityVersion, Lesson, LessonVersion
 from app.modules.content.schemas import validate_activity_contract
 from app.modules.content.service import (
@@ -249,5 +256,237 @@ def ai_my_usage():
             "used_last_24h": int(used_24h),
             "daily_limit": int(current_app.config.get("AI_DAILY_USER_LIMIT", 50)),
             "total_tokens": int(total_tokens),
+        }
+    ), 200
+
+
+class AISettingsUpdateRequest(BaseModel):
+    provider: Literal["openai", "gemini", "deepseek", "local"]
+    model: str = Field(default="", max_length=100)
+    api_key: str | None = Field(default=None, max_length=512)
+    clear_api_key: bool = False
+
+
+class AIValidateKeyRequest(BaseModel):
+    provider: Literal["openai", "gemini", "deepseek"]
+    model: str = Field(default="", max_length=100)
+    api_key: str | None = Field(default=None, max_length=512)
+    save_if_valid: bool = False
+
+
+def _get_or_create_platform_ai_settings() -> AIProviderSetting:
+    setting = db.session.scalar(
+        select(AIProviderSetting).where(AIProviderSetting.scope == "platform")
+    )
+    if setting is None:
+        setting = AIProviderSetting(
+            scope="platform",
+            active_provider="local",
+            active_model="",
+            provider_configs_json={},
+        )
+        db.session.add(setting)
+        db.session.flush()
+    return setting
+
+
+def _serialize_ai_settings(setting: AIProviderSetting | None) -> dict:
+    configs = (setting.provider_configs_json or {}) if setting is not None else {}
+    active_provider = setting.active_provider if setting is not None else "local"
+    active_model = setting.active_model if setting is not None else ""
+
+    providers_payload = []
+    for pid in PROVIDER_ORDER:
+        spec = SUPPORTED_AI_PROVIDERS[pid]
+        stored = configs.get(pid) if isinstance(configs, dict) else None
+        stored = stored if isinstance(stored, dict) else {}
+        has_key = bool(stored.get("encrypted_api_key"))
+        selected_model = resolve_provider_model(pid, stored.get("selected_model"))
+        providers_payload.append(
+            {
+                "id": pid,
+                "label": spec["label"],
+                "default_model": spec["default_model"],
+                "models": spec["models"],
+                "key_placeholder": spec["key_placeholder"],
+                "docs_url": spec["docs_url"],
+                "has_api_key": has_key,
+                "api_key_masked": str(stored.get("api_key_masked") or "") if has_key else "",
+                "selected_model": selected_model,
+                "last_check_status": str(stored.get("last_check_status") or "unchecked"),
+                "last_check_message": str(stored.get("last_check_message") or ""),
+                "last_checked_at": stored.get("last_checked_at"),
+            }
+        )
+
+    return {
+        "active_provider": active_provider,
+        "active_model": active_model,
+        "providers": providers_payload,
+        "updated_at": setting.updated_at.isoformat() if setting and setting.updated_at else None,
+    }
+
+
+@ai_blp.route("/settings", methods=["GET"])
+@require_roles("platform_admin")
+def ai_get_settings():
+    """Ganso IA: Returns platform AI provider settings (masked keys only) for platform_admin."""
+    setting = db.session.scalar(
+        select(AIProviderSetting).where(AIProviderSetting.scope == "platform")
+    )
+    return jsonify(_serialize_ai_settings(setting)), 200
+
+
+@ai_blp.route("/settings", methods=["PUT"])
+@require_roles("platform_admin")
+def ai_update_settings():
+    """Ganso IA: Persists active AI provider/model and encrypted API key (platform_admin only)."""
+    ctx = get_current_access()
+    payload = AISettingsUpdateRequest.model_validate(request.get_json(silent=True) or {})
+    setting = _get_or_create_platform_ai_settings()
+
+    configs = {
+        k: dict(v) if isinstance(v, dict) else {}
+        for k, v in (setting.provider_configs_json or {}).items()
+    }
+    key_updated = False
+    key_cleared = False
+
+    if payload.provider == "local":
+        setting.active_provider = "local"
+        setting.active_model = ""
+    else:
+        resolved_model = resolve_provider_model(payload.provider, payload.model)
+        provider_cfg = dict(configs.get(payload.provider) or {})
+        provider_cfg["selected_model"] = resolved_model
+
+        if payload.clear_api_key:
+            provider_cfg.pop("encrypted_api_key", None)
+            provider_cfg["api_key_masked"] = ""
+            provider_cfg["last_check_status"] = "unchecked"
+            provider_cfg["last_check_message"] = ""
+            provider_cfg["last_checked_at"] = None
+            key_cleared = True
+        elif payload.api_key is not None and payload.api_key.strip():
+            clean_key = payload.api_key.strip()
+            if len(clean_key) < 8 or any(ch.isspace() for ch in clean_key):
+                raise AppError(
+                    "INVALID_API_KEY_FORMAT",
+                    "A chave de API deve ter ao menos 8 caracteres e não conter espaços.",
+                    422,
+                )
+            provider_cfg["encrypted_api_key"] = encrypt_secret(clean_key)
+            provider_cfg["api_key_masked"] = mask_api_key(clean_key)
+            provider_cfg["last_check_status"] = "unchecked"
+            provider_cfg["last_check_message"] = ""
+            provider_cfg["last_checked_at"] = None
+            key_updated = True
+
+        configs[payload.provider] = provider_cfg
+        setting.provider_configs_json = configs
+
+        if payload.clear_api_key and not provider_cfg.get("encrypted_api_key"):
+            if setting.active_provider == payload.provider:
+                setting.active_provider = "local"
+                setting.active_model = ""
+        else:
+            setting.active_provider = payload.provider
+            setting.active_model = resolved_model
+
+    setting.updated_by_id = ctx.user_id
+    setting.updated_at = utcnow()
+    record_audit_log(
+        "ai.settings_updated",
+        "ai_provider_setting",
+        setting.id,
+        metadata={
+            "active_provider": setting.active_provider,
+            "active_model": setting.active_model,
+            "target_provider": payload.provider,
+            "key_updated": key_updated,
+            "key_cleared": key_cleared,
+        },
+    )
+    db.session.commit()
+    return jsonify(_serialize_ai_settings(setting)), 200
+
+
+@ai_blp.route("/settings/validate", methods=["POST"])
+@require_roles("platform_admin")
+@limiter.limit("12 per minute")
+def ai_validate_settings():
+    """Ganso IA: Tests connectivity & credentials for OpenAI, Gemini, or DeepSeek API keys."""
+    ctx = get_current_access()
+    payload = AIValidateKeyRequest.model_validate(request.get_json(silent=True) or {})
+    setting = _get_or_create_platform_ai_settings()
+
+    configs = {
+        k: dict(v) if isinstance(v, dict) else {}
+        for k, v in (setting.provider_configs_json or {}).items()
+    }
+    provider_cfg = dict(configs.get(payload.provider) or {})
+
+    supplied_key = (payload.api_key or "").strip()
+    using_saved_key = not bool(supplied_key)
+    key_to_test = supplied_key or decrypt_secret(str(provider_cfg.get("encrypted_api_key", "")))
+
+    if not key_to_test:
+        raise AppError(
+            "API_KEY_REQUIRED",
+            "Informe uma chave de API no campo ou salve uma chave antes de validar.",
+            422,
+        )
+
+    resolved_model = resolve_provider_model(
+        payload.provider, payload.model or provider_cfg.get("selected_model")
+    )
+    result = validate_provider_api_key(payload.provider, key_to_test, resolved_model)
+    checked_at_iso = utcnow().isoformat()
+
+    should_persist_status = using_saved_key or (payload.save_if_valid and result.valid)
+    if should_persist_status:
+        provider_cfg["selected_model"] = result.model or resolved_model
+        if payload.save_if_valid and result.valid:
+            if supplied_key:
+                provider_cfg["encrypted_api_key"] = encrypt_secret(supplied_key)
+                provider_cfg["api_key_masked"] = mask_api_key(supplied_key)
+            setting.active_provider = payload.provider
+            setting.active_model = result.model or resolved_model
+        provider_cfg["last_check_status"] = "valid" if result.valid else "invalid"
+        provider_cfg["last_check_message"] = result.message
+        provider_cfg["last_checked_at"] = checked_at_iso
+        configs[payload.provider] = provider_cfg
+        setting.provider_configs_json = configs
+        setting.updated_by_id = ctx.user_id
+        setting.updated_at = utcnow()
+
+    record_audit_log(
+        "ai.key_validated",
+        "ai_provider_setting",
+        setting.id,
+        metadata={
+            "provider": payload.provider,
+            "model": result.model or resolved_model,
+            "valid": result.valid,
+            "error_code": result.error_code,
+            "latency_ms": result.latency_ms,
+            "saved_if_valid": bool(payload.save_if_valid and result.valid),
+        },
+    )
+    db.session.commit()
+
+    return jsonify(
+        {
+            "validation": {
+                "valid": result.valid,
+                "provider": result.provider,
+                "model": result.model,
+                "status_code": result.status_code,
+                "latency_ms": result.latency_ms,
+                "message": result.message,
+                "error_code": result.error_code,
+                "checked_at": checked_at_iso,
+            },
+            "settings": _serialize_ai_settings(setting),
         }
     ), 200

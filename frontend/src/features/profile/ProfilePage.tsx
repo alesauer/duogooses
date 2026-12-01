@@ -15,7 +15,8 @@ import { AchievementCard } from '@/components/learning-ui/GamificationWidgets';
 import { Button } from '@/components/ui/Button';
 import { Badge, Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
-import { useAuthStore } from '@/stores/authStore';
+import { GansoAISettingsCard } from '@/features/profile/GansoAISettingsCard';
+import { isPlatformAdmin, useAuthStore } from '@/stores/authStore';
 import { useOfflineStore } from '@/stores/offlineStore';
 
 const TIMEZONES = [
@@ -131,6 +132,8 @@ export function ProfilePage() {
           {statusMsg}
         </div>
       )}
+
+      {isPlatformAdmin(user) && <GansoAISettingsCard />}
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <Card>

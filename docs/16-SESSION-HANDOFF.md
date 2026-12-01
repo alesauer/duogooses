@@ -1,10 +1,20 @@
 # Session Handoff
 
-Data: 2026-11-29 (sync pós-commit `74137c5`)
+Data: 2026-11-30 (Ganso IA — OpenAI, Gemini e DeepSeek no Perfil do platform_admin)
 
 ## Estado Atual (CONFIRMADO)
 
-- **Refinamento Funcional do Studio + Editor HTML/Vídeos + Visuais de Módulos na Trilha (concluído e no `origin/main` até `74137c5`)**:
+- **Ganso IA — Infraestrutura Multi-Provedor e Bloco no Perfil (`platform_admin`) — CONFIRMADO**:
+  - **Backend**:
+    - Migration aditiva/reversível `0009_ai_provider_settings.py` (tabela `ai_provider_settings`) + `backend/app/core/crypto.py` (criptografia Fernet `enc:v1:` em repouso via `cryptography`, máscara `mask_api_key`).
+    - `backend/app/modules/ai_tutor/providers.py`: suporte unificado para **OpenAI**, **Google Gemini** (`x-goog-api-key`) e **DeepSeek**, validação leve de chave (`validate_provider_api_key`), resolução automática de provedor ativo (`get_ai_provider()` lendo DB → env → fallback local) e método base `generate_text` pronto para futuras features de IA.
+    - `backend/app/modules/ai_tutor/routes.py`: `GET /api/v1/ai/settings`, `PUT /api/v1/ai/settings` e `POST /api/v1/ai/settings/validate` protegidos exclusivamente com `@require_roles("platform_admin")` e auditoria sem exposição de segredos.
+    - Qualidade verificada: `ruff check app migrations tests` sem erros; `pytest` **`24/24`** no banco isolado `duogooses_test`.
+  - **Frontend**:
+    - `GansoAISettingsCard.tsx` renderizado em `ProfilePage.tsx` apenas para `isPlatformAdmin(user)`: combobox de modelo (OpenAI, Google Gemini, DeepSeek), campo texto para chave de API, botão **Checar e validar chave**, **Salvar configuração** e **Remover chave**.
+    - Qualidade verificada: `npm run typecheck`, `npm run lint` (0 erros) e `npm test` (**`22/22`** testes passando).
+
+- **Refinamento Funcional do Studio + Editor HTML/Vídeos + Visuais de Módulos na Trilha (concluído e no `origin/main` até `238c485`)**:
   - Hierarquia aprovada preservada: **Meu Studio (Cursos) → Curso (5 abas) → Disciplina → Unidades (opcionais) → Módulos → Lições → Atividades**, com **Trilhas de Aprendizagem** independentes no nível do Curso.
   - **Assistente de IA para criação de conteúdo** deliberadamente **não desenvolvido** nesta rodada (etapa futura).
   - **Backend**:

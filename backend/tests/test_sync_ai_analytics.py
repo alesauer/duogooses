@@ -199,3 +199,221 @@ def test_teacher_analytics_tenant_isolation(client, auth_helpers):
         == 403
     )
     assert client.get(f"/api/v1/analytics/classes/{cls_b['id']}", headers=ha).status_code == 403
+
+
+def test_ganso_ai_settings_rbac_encryption_and_provider_validation(
+    client, auth_helpers, monkeypatch
+):
+    """Ganso IA: platform_admin RBAC, encrypted key storage, and OpenAI/Gemini/DeepSeek check."""
+    import io
+    import json
+    import urllib.error
+    import urllib.request
+
+    from sqlalchemy import select
+
+    from app.core.crypto import decrypt_secret
+    from app.extensions import db
+    from app.modules.ai_tutor.models import AIProviderSetting
+    from app.modules.ai_tutor.providers import (
+        GeminiAIProvider,
+        OpenAICompatibleProvider,
+        get_ai_provider,
+    )
+
+    admin = auth_helpers.register("admin.gansoai@uni.edu.br")
+    org_admin = auth_helpers.register("orgadmin.gansoai@uni.edu.br")
+    teacher = auth_helpers.register("prof.gansoai@uni.edu.br")
+    student = auth_helpers.register("aluno.gansoai@uni.edu.br")
+    auth_helpers.set_global_roles(admin["user"]["id"], ["platform_admin"])
+    auth_helpers.set_global_roles(org_admin["user"]["id"], ["org_admin"])
+    auth_helpers.set_global_roles(teacher["user"]["id"], ["teacher"])
+
+    h_admin = auth_helpers.auth_headers(admin["access_token"])
+    h_org = auth_helpers.auth_headers(org_admin["access_token"])
+    h_teacher = auth_helpers.auth_headers(teacher["access_token"])
+    h_student = auth_helpers.auth_headers(student["access_token"])
+
+    # 1. Strict RBAC: ONLY platform_admin can access Ganso IA settings or validate keys
+    for headers in (h_org, h_teacher, h_student):
+        assert client.get("/api/v1/ai/settings", headers=headers).status_code == 403
+        assert (
+            client.put(
+                "/api/v1/ai/settings",
+                headers=headers,
+                json={"provider": "openai", "api_key": "sk-test-1234567890"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/v1/ai/settings/validate",
+                headers=headers,
+                json={"provider": "openai", "api_key": "sk-test-1234567890"},
+            ).status_code
+            == 403
+        )
+
+    # 2. Default state lists OpenAI, Gemini, DeepSeek
+    initial = client.get("/api/v1/ai/settings", headers=h_admin)
+    assert initial.status_code == 200
+    init_data = initial.get_json()
+    assert init_data["active_provider"] == "local"
+    assert [p["id"] for p in init_data["providers"]] == ["openai", "gemini", "deepseek"]
+
+    # 3. Save OpenAI key -> encrypted at rest, never returned raw
+    raw_openai_key = "sk-proj-supersecret-9876543210"
+    saved = client.put(
+        "/api/v1/ai/settings",
+        headers=h_admin,
+        json={"provider": "openai", "model": "gpt-4o-mini", "api_key": raw_openai_key},
+    )
+    assert saved.status_code == 200
+    saved_data = saved.get_json()
+    assert raw_openai_key not in json.dumps(saved_data)
+    assert saved_data["active_provider"] == "openai"
+    assert saved_data["active_model"] == "gpt-4o-mini"
+    openai_cfg = next(p for p in saved_data["providers"] if p["id"] == "openai")
+    assert openai_cfg["has_api_key"] is True
+    assert openai_cfg["api_key_masked"] == "sk-p••••••3210"
+
+    with client.application.app_context():
+        row = db.session.scalar(
+            select(AIProviderSetting).where(AIProviderSetting.scope == "platform")
+        )
+        assert row is not None
+        enc_val = row.provider_configs_json["openai"]["encrypted_api_key"]
+        assert enc_val.startswith("enc:v1:")
+        assert raw_openai_key not in enc_val
+        assert decrypt_secret(enc_val) == raw_openai_key
+        prov_instance = get_ai_provider()
+        assert isinstance(prov_instance, OpenAICompatibleProvider)
+        assert prov_instance.provider_id == "openai"
+        assert prov_instance.model_name == "gpt-4o-mini"
+
+    # 4. Validate keys across OpenAI, Gemini, and DeepSeek with mocked outbound HTTPS
+    seen_requests: list[tuple[str, dict[str, str]]] = []
+
+    class _FakeResp:
+        def __init__(self, body: dict, status: int = 200):
+            self._body = json.dumps(body).encode("utf-8")
+            self.status = status
+
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=12):
+        headers_lower = {k.lower(): v for k, v in req.header_items()}
+        seen_requests.append((req.full_url, headers_lower))
+        if "api.openai.com" in req.full_url:
+            if headers_lower.get("authorization") == f"Bearer {raw_openai_key}":
+                return _FakeResp({"data": [{"id": "gpt-4o-mini"}]})
+            raise urllib.error.HTTPError(
+                req.full_url,
+                401,
+                "Unauthorized",
+                {},
+                io.BytesIO(b'{"error":{"message":"Incorrect API key provided"}}'),
+            )
+        if "generativelanguage.googleapis.com" in req.full_url:
+            if headers_lower.get("x-goog-api-key") == "AIzaSyValidGeminiKey9999":
+                return _FakeResp({"models": [{"name": "models/gemini-2.5-flash"}]})
+            err_body = b'{"error":{"status":"INVALID_ARGUMENT","message":"API key not valid"}}'
+            raise urllib.error.HTTPError(
+                req.full_url,
+                400,
+                "Bad Request",
+                {},
+                io.BytesIO(err_body),
+            )
+        if "api.deepseek.com" in req.full_url:
+            if headers_lower.get("authorization") == "Bearer sk-deepseek-valid-123456":
+                return _FakeResp({"data": [{"id": "deepseek-chat"}]})
+            raise urllib.error.HTTPError(
+                req.full_url,
+                401,
+                "Unauthorized",
+                {},
+                io.BytesIO(b'{"error":{"message":"Authentication Fails"}}'),
+            )
+        raise AssertionError(f"Unexpected URL: {req.full_url}")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    # Validate already-saved OpenAI key (no api_key in body)
+    val_openai = client.post(
+        "/api/v1/ai/settings/validate",
+        headers=h_admin,
+        json={"provider": "openai", "model": "gpt-4o-mini"},
+    )
+    assert val_openai.status_code == 200
+    assert val_openai.get_json()["validation"]["valid"] is True
+    openai_after = next(
+        p for p in val_openai.get_json()["settings"]["providers"] if p["id"] == "openai"
+    )
+    assert openai_after["last_check_status"] == "valid"
+
+    # Validate invalid Gemini key (maps HTTP 400 API key not valid -> INVALID_API_KEY)
+    val_gem_bad = client.post(
+        "/api/v1/ai/settings/validate",
+        headers=h_admin,
+        json={"provider": "gemini", "model": "gemini-2.5-flash", "api_key": "AIzaSyInvalidKey0000"},
+    )
+    assert val_gem_bad.status_code == 200
+    assert val_gem_bad.get_json()["validation"]["valid"] is False
+    assert val_gem_bad.get_json()["validation"]["error_code"] == "INVALID_API_KEY"
+
+    # Validate valid Gemini key with save_if_valid=True -> activates GeminiAIProvider
+    val_gem_ok = client.post(
+        "/api/v1/ai/settings/validate",
+        headers=h_admin,
+        json={
+            "provider": "gemini",
+            "model": "gemini-2.5-flash",
+            "api_key": "AIzaSyValidGeminiKey9999",
+            "save_if_valid": True,
+        },
+    )
+    assert val_gem_ok.status_code == 200
+    assert val_gem_ok.get_json()["validation"]["valid"] is True
+    assert val_gem_ok.get_json()["settings"]["active_provider"] == "gemini"
+    # Key must go in header, NEVER in URL query string
+    gemini_urls = [u for u, _ in seen_requests if "generativelanguage" in u]
+    assert gemini_urls and all("key=" not in u for u in gemini_urls)
+
+    with client.application.app_context():
+        assert isinstance(get_ai_provider(), GeminiAIProvider)
+
+    # Validate valid DeepSeek key and activate it
+    val_ds_ok = client.post(
+        "/api/v1/ai/settings/validate",
+        headers=h_admin,
+        json={
+            "provider": "deepseek",
+            "model": "deepseek-chat",
+            "api_key": "sk-deepseek-valid-123456",
+            "save_if_valid": True,
+        },
+    )
+    assert val_ds_ok.status_code == 200
+    assert val_ds_ok.get_json()["validation"]["valid"] is True
+    assert val_ds_ok.get_json()["settings"]["active_provider"] == "deepseek"
+    with client.application.app_context():
+        ds_prov = get_ai_provider()
+        assert isinstance(ds_prov, OpenAICompatibleProvider)
+        assert ds_prov.provider_id == "deepseek"
+
+    # 5. Clear active provider key -> falls back to local mode
+    cleared = client.put(
+        "/api/v1/ai/settings",
+        headers=h_admin,
+        json={"provider": "deepseek", "clear_api_key": True},
+    )
+    assert cleared.status_code == 200
+    assert cleared.get_json()["active_provider"] == "local"
