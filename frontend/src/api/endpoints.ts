@@ -1,12 +1,15 @@
 import { apiFetch } from './client';
 import type {
   AchievementItem,
+  ActiveSessionItem,
   AIActiveProviderSlug,
   AIExplanationResponse,
   AIProviderSlug,
   AISettingsResponse,
   AIValidateKeyResponse,
   AnalyticsOverview,
+  AuditLogItem,
+  RoleSlug,
   AttemptResponse,
   AuthorActivity,
   AuthorLesson,
@@ -46,12 +49,22 @@ export const api = {
 
   // User & LGPD
   getMe: () => apiFetch<UserProfile>('/users/me'),
-  updateMe: (body: { full_name?: string; timezone?: string; daily_goal_xp?: number }) =>
-    apiFetch<UserProfile>('/users/me', { method: 'PATCH', body }),
+  updateMe: (body: {
+    full_name?: string;
+    avatar_url?: string;
+    timezone?: string;
+    daily_goal_xp?: number;
+  }) => apiFetch<UserProfile>('/users/me', { method: 'PATCH', body }),
+  changeMyPassword: (body: { current_password: string; new_password: string }) =>
+    apiFetch<{ message: string }>('/users/me/change-password', { method: 'POST', body }),
+  listMySessions: () => apiFetch<{ items: ActiveSessionItem[] }>('/users/me/sessions'),
+  revokeMySession: (sessionId: string) =>
+    apiFetch<{ message: string }>(`/users/me/sessions/${sessionId}`, { method: 'DELETE' }),
   updatePreferences: (body: Partial<UserPreferences>) =>
     apiFetch<{ preferences: UserPreferences }>('/users/me/preferences', { method: 'PATCH', body }),
   exportMyData: () => apiFetch<Record<string, unknown>>('/users/me/export'),
-  deleteMyAccount: () => apiFetch<{ message: string }>('/users/me', { method: 'DELETE' }),
+  deleteMyAccount: (body?: { password?: string; confirmation_text?: string }) =>
+    apiFetch<{ message: string }>('/users/me', { method: 'DELETE', ...(body ? { body } : {}) }),
 
   // Student Catalog & Learning Engine
   listSubjects: () => apiFetch<{ items: SubjectSummary[] }>('/subjects?per_page=50'),
@@ -471,4 +484,19 @@ export const api = {
         avg_mastery_pct: number;
       }>;
     }>(`/analytics/classes/${classId}`),
+
+  // Platform Administration
+  adminListUsers: (page = 1, perPage = 30) =>
+    apiFetch<{ items: UserProfile[]; total: number; page: number; per_page: number }>(
+      `/admin/users?page=${page}&per_page=${perPage}`,
+    ),
+  adminUpdateUserRoles: (userId: string, roles: RoleSlug[]) =>
+    apiFetch<UserProfile>(`/admin/users/${userId}/roles`, {
+      method: 'PATCH',
+      body: { roles },
+    }),
+  listAuditLogs: (page = 1, perPage = 30) =>
+    apiFetch<{ items: AuditLogItem[]; total: number; page: number; per_page: number }>(
+      `/audit-logs?page=${page}&per_page=${perPage}`,
+    ),
 };

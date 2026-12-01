@@ -234,3 +234,80 @@ def test_lgpd_export_and_account_anonymization(client, auth_helpers):
         ).status_code
         == 401
     )
+
+
+def test_profile_security_password_change_sessions_achievements_and_delete_guard(
+    client, auth_helpers
+):
+    """Profile reorganization: password change, active sessions, avatar guard, reinforced delete."""
+    u1 = auth_helpers.register("sec.user1@uni.edu.br", full_name="Aluna Seguranca")
+    u2 = auth_helpers.register("sec.user2@uni.edu.br", full_name="Outro Usuario")
+    h1 = auth_helpers.auth_headers(u1["access_token"])
+    h2 = auth_helpers.auth_headers(u2["access_token"])
+
+    # Invalid avatar URL rejected
+    bad_avatar = client.patch(
+        "/api/v1/users/me",
+        headers=h1,
+        json={"avatar_url": "javascript:alert(1)"},
+    )
+    assert bad_avatar.status_code == 422
+
+    # Valid avatar + preferences update
+    ok_me = client.patch(
+        "/api/v1/users/me",
+        headers=h1,
+        json={"full_name": "Aluna Atualizada", "avatar_url": "https://cdn.example.com/a.png"},
+    )
+    assert ok_me.status_code == 200
+    assert ok_me.get_json()["full_name"] == "Aluna Atualizada"
+    assert ok_me.get_json()["roles"] == ["student"]
+
+    # Enriched achievements include criteria metadata without altering XP
+    ach = client.get("/api/v1/users/me/achievements", headers=h1)
+    assert ach.status_code == 200
+    items = ach.get_json()["items"]
+    assert len(items) > 0
+    assert "condition_label" in items[0]
+    assert "current_progress" in items[0]
+    assert "criteria_threshold" in items[0]
+
+    # Active sessions listing & cross-user isolation
+    sessions_resp = client.get("/api/v1/users/me/sessions", headers=h1)
+    assert sessions_resp.status_code == 200
+    s_items = sessions_resp.get_json()["items"]
+    assert len(s_items) >= 1
+    first_sid = s_items[0]["id"]
+    # User 2 cannot revoke User 1's session
+    assert client.delete(f"/api/v1/users/me/sessions/{first_sid}", headers=h2).status_code == 404
+    assert client.delete(f"/api/v1/users/me/sessions/{first_sid}", headers=h1).status_code == 200
+
+    # Password change: wrong current password rejected, valid accepted
+    bad_pw = client.post(
+        "/api/v1/users/me/change-password",
+        headers=h1,
+        json={"current_password": "WrongPassword1!", "new_password": "NovaSenhaForte99!"},
+    )
+    assert bad_pw.status_code == 403
+
+    ok_pw = client.post(
+        "/api/v1/users/me/change-password",
+        headers=h1,
+        json={"current_password": "SenhaForte123!", "new_password": "NovaSenhaForte99!"},
+    )
+    assert ok_pw.status_code == 200
+
+    # Reinforced delete: wrong password rejected, correct password succeeds
+    bad_del = client.delete(
+        "/api/v1/users/me",
+        headers=h1,
+        json={"password": "SenhaForte123!", "confirmation_text": "EXCLUIR"},
+    )
+    assert bad_del.status_code == 403
+
+    ok_del = client.delete(
+        "/api/v1/users/me",
+        headers=h1,
+        json={"password": "NovaSenhaForte99!", "confirmation_text": "EXCLUIR"},
+    )
+    assert ok_del.status_code == 200

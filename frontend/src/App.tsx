@@ -6,19 +6,26 @@ import { AppShell } from '@/components/AppShell';
 import { Mascot } from '@/components/learning-ui/Mascot';
 import { AuthPage } from '@/features/auth/AuthPage';
 import { HomePage } from '@/features/home/HomePage';
+import { DownloadedContentPage } from '@/features/learn/DownloadedContentPage';
 import { LearnPage } from '@/features/learn/LearnPage';
 import { LessonRunnerPage } from '@/features/learn/LessonRunnerPage';
+import { AchievementsPage } from '@/features/profile/AchievementsPage';
 import { ProfilePage } from '@/features/profile/ProfilePage';
 import { ReviewPage } from '@/features/review/ReviewPage';
-import { isAuthorUser, useAuthStore } from '@/stores/authStore';
+import { isAdminPublisher, isAuthorUser, useAuthStore } from '@/stores/authStore';
 
-// Code-split heavier authoring & chart modules (RNF-021)
+// Code-split heavier authoring, admin & chart modules (RNF-021)
 const ContentBuilderPage = lazy(() =>
   import('@/features/builder/ContentBuilderPage').then((m) => ({ default: m.ContentBuilderPage })),
 );
 const TeacherDashboardPage = lazy(() =>
   import('@/features/teacher/TeacherDashboardPage').then((m) => ({
     default: m.TeacherDashboardPage,
+  })),
+);
+const AdminPage = lazy(() =>
+  import('@/features/admin/AdminPage').then((m) => ({
+    default: m.AdminPage,
   })),
 );
 
@@ -51,6 +58,12 @@ function RequireAuth({ children }: { children: ReactNode }) {
 function RequireAuthor({ children }: { children: ReactNode }) {
   const user = useAuthStore((s) => s.user);
   if (!isAuthorUser(user)) return <Navigate to="/" replace />;
+  return <>{children}</>;
+}
+
+function RequireAdmin({ children }: { children: ReactNode }) {
+  const user = useAuthStore((s) => s.user);
+  if (!isAdminPublisher(user)) return <Navigate to="/" replace />;
   return <>{children}</>;
 }
 
@@ -89,8 +102,11 @@ export function App() {
               >
                 <Route path="/" element={<HomePage />} />
                 <Route path="/learn" element={<LearnPage />} />
+                <Route path="/learn/downloads" element={<DownloadedContentPage />} />
                 <Route path="/review" element={<ReviewPage />} />
+                <Route path="/profile/achievements" element={<AchievementsPage />} />
                 <Route path="/profile" element={<ProfilePage />} />
+                <Route path="/profile/:section" element={<ProfilePage />} />
                 <Route
                   path="/builder"
                   element={
@@ -105,6 +121,22 @@ export function App() {
                     <RequireAuthor>
                       <TeacherDashboardPage />
                     </RequireAuthor>
+                  }
+                />
+                <Route
+                  path="/admin"
+                  element={
+                    <RequireAdmin>
+                      <AdminPage />
+                    </RequireAdmin>
+                  }
+                />
+                <Route
+                  path="/admin/:section"
+                  element={
+                    <RequireAdmin>
+                      <AdminPage />
+                    </RequireAdmin>
                   }
                 />
               </Route>

@@ -3,10 +3,29 @@ import { offlineStorage } from '@/adapters/storage';
 import { api } from '@/api/endpoints';
 import type { OfflineLessonBundle, QueuedOfflineEvent, SyncBatchResponse } from '@/api/types';
 
+const LAST_SYNC_PREFIX = 'dg_last_sync_';
+
+function readLastSyncedAt(userId: string): string | null {
+  try {
+    return window.localStorage.getItem(`${LAST_SYNC_PREFIX}${userId}`);
+  } catch {
+    return null;
+  }
+}
+
+function writeLastSyncedAt(userId: string, iso: string): void {
+  try {
+    window.localStorage.setItem(`${LAST_SYNC_PREFIX}${userId}`, iso);
+  } catch {
+    // Ignore storage quota / private mode restrictions
+  }
+}
+
 interface OfflineState {
   downloadedLessons: OfflineLessonBundle[];
   queuedEvents: QueuedOfflineEvent[];
   isSyncing: boolean;
+  lastSyncedAt: string | null;
   lastSyncSummary: SyncBatchResponse['summary'] | null;
   hydrateForUser: (userId: string) => Promise<void>;
   downloadLesson: (userId: string, lessonId: string) => Promise<OfflineLessonBundle>;
@@ -28,6 +47,7 @@ export const useOfflineStore = create<OfflineState>((set, get) => ({
   downloadedLessons: [],
   queuedEvents: [],
   isSyncing: false,
+  lastSyncedAt: null,
   lastSyncSummary: null,
 
   hydrateForUser: async (userId) => {
@@ -35,7 +55,11 @@ export const useOfflineStore = create<OfflineState>((set, get) => ({
       offlineStorage.listLessonBundles(userId),
       offlineStorage.listQueuedEvents(userId),
     ]);
-    set({ downloadedLessons: bundles, queuedEvents: events });
+    set({
+      downloadedLessons: bundles,
+      queuedEvents: events,
+      lastSyncedAt: readLastSyncedAt(userId),
+    });
   },
 
   downloadLesson: async (userId, lessonId) => {
@@ -93,12 +117,15 @@ export const useOfflineStore = create<OfflineState>((set, get) => ({
         await offlineStorage.removeQueuedEvents(processedIds);
       }
       const remaining = await offlineStorage.listQueuedEvents(userId);
-      set({ queuedEvents: remaining, lastSyncSummary: res.summary });
+      const syncedAt = new Date().toISOString();
+      writeLastSyncedAt(userId, syncedAt);
+      set({ queuedEvents: remaining, lastSyncSummary: res.summary, lastSyncedAt: syncedAt });
       return res;
     } finally {
       set({ isSyncing: false });
     }
   },
 
-  resetMemory: () => set({ downloadedLessons: [], queuedEvents: [], lastSyncSummary: null }),
+  resetMemory: () =>
+    set({ downloadedLessons: [], queuedEvents: [], lastSyncedAt: null, lastSyncSummary: null }),
 }));

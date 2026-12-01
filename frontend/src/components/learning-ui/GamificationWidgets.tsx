@@ -96,7 +96,7 @@ export function AchievementCard({ item }: { item: AchievementItem }) {
       className={`flex items-start gap-3.5 rounded-2xl border-2 p-4 transition ${
         item.unlocked
           ? 'border-[#FFC800]/60 bg-[#FFC800]/10'
-          : 'border-slate-200 bg-slate-50/70 opacity-75'
+          : 'border-slate-200 bg-slate-50/70 opacity-85'
       }`}
     >
       <div
@@ -107,11 +107,16 @@ export function AchievementCard({ item }: { item: AchievementItem }) {
         <Trophy className="h-5 w-5" aria-hidden="true" />
       </div>
       <div className="min-w-0 flex-1">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
           <p className="truncate text-sm font-black text-slate-900">{item.title}</p>
           <Badge tone={item.unlocked ? 'gold' : 'neutral'}>+{item.xp_reward} XP</Badge>
         </div>
         <p className="mt-0.5 text-xs font-semibold text-slate-600">{item.description}</p>
+        {item.condition_label && (
+          <p className="mt-1 text-[11px] font-bold text-slate-500">
+            {item.unlocked ? 'Desbloqueada' : `Meta: ${item.condition_label}`}
+          </p>
+        )}
       </div>
     </div>
   );

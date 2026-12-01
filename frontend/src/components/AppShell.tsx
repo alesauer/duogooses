@@ -5,7 +5,7 @@ import { CloudOff, RefreshCw, Zap } from 'lucide-react';
 import { useOnlineStatus } from '@/adapters/connectivity';
 import { api } from '@/api/endpoints';
 import { APP_NAME } from '@/lib/utils';
-import { isAuthorUser, useAuthStore } from '@/stores/authStore';
+import { isAdminPublisher, isAuthorUser, useAuthStore } from '@/stores/authStore';
 import { useOfflineStore } from '@/stores/offlineStore';
 import { StreakWidget } from './learning-ui/GamificationWidgets';
 import { BottomNavigation, ResponsiveSidebar } from './learning-ui/Navigation';
@@ -22,6 +22,7 @@ export function AppShell() {
   const syncNow = useOfflineStore((s) => s.syncNow);
 
   const isAuthor = isAuthorUser(user);
+  const isAdmin = isAdminPublisher(user);
 
   const { data: gamification } = useQuery({
     queryKey: ['gamification', 'me'],
@@ -49,10 +50,13 @@ export function AppShell() {
 
   return (
     <div className="flex min-h-dvh bg-[#F7F8F5]">
-      <ResponsiveSidebar isAuthor={isAuthor} />
+      <ResponsiveSidebar isAuthor={isAuthor} isAdmin={isAdmin} />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 border-b-2 border-slate-200/90 bg-white/95 px-4 py-2.5 backdrop-blur">
+        <header
+          className="sticky top-0 z-30 border-b-2 border-slate-200/90 bg-white/95 px-4 py-2.5 backdrop-blur"
+          style={{ paddingTop: 'max(0.625rem, env(safe-area-inset-top))' }}
+        >
           <div
             className={
               isFullWidthStudio
@@ -112,7 +116,7 @@ export function AppShell() {
         </main>
       </div>
 
-      <BottomNavigation isAuthor={isAuthor} />
+      <BottomNavigation isAuthor={isAuthor} isAdmin={isAdmin} />
     </div>
   );
 }

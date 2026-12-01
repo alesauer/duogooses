@@ -374,8 +374,32 @@ export interface AchievementItem {
   description: string;
   icon: string;
   xp_reward: number;
+  criteria_type?: string;
+  criteria_threshold?: number;
+  condition_label?: string;
+  current_progress?: number;
   unlocked: boolean;
   unlocked_at: string | null;
+}
+
+export interface ActiveSessionItem {
+  id: string;
+  user_agent: string;
+  ip_address: string;
+  created_at: string;
+  expires_at: string;
+  is_current: boolean;
+}
+
+export interface AuditLogItem {
+  id: string;
+  actor_user_id: string | null;
+  organization_id: string | null;
+  action: string;
+  resource_type: string;
+  resource_id: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
 }
 
 export interface MasteryItem {

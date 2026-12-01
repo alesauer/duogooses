@@ -1,10 +1,27 @@
 # Session Handoff
 
-Data: 2026-11-30 (Ganso IA — OpenAI, Gemini e DeepSeek no Perfil do platform_admin)
+Data: 2026-11-30 (Reorganização Mobile-First: Perfil Pessoal, Administração/Ganso IA e Estudar/Downloads)
 
 ## Estado Atual (CONFIRMADO)
 
-- **Ganso IA — Infraestrutura Multi-Provedor e Bloco no Perfil (`platform_admin`) — CONFIRMADO**:
+- **Reorganização Arquitetural de Perfil, Administração e Conteúdos Baixados — CONFIRMADO**:
+  - **Perfil (`/profile`, `/profile/:section`, `/profile/achievements`) — Estritamente Pessoal**:
+    - 4 áreas organizadas (`ProfileAccountSection`, `ProfilePreferencesSection`, `ProfileGamificationSection`, `ProfilePrivacySection` + `AchievementsPage`): **Minha conta** (avatar, nome, e-mail somente leitura, ID, cadastro, alteração de senha), **Preferências** (meta diária XP, fuso horário, switches acessíveis com feedback `Salvando...` / `Salvo` / `Erro ao salvar`), **Gamificação** (resumo compacto + página dedicada `Ver todas as conquistas` com filtros `Todas`, `Desbloqueadas`, `Em progresso`, `Bloqueadas`), e **Privacidade e segurança** (exportar JSON LGPD, sessões ativas reais e modal de confirmação reforçada para encerrar conta).
+    - Removidos do Perfil: Ganso IA e Offline & Sincronização.
+  - **Administração (`/admin`, `/admin/:section`) — Somente Administradores (`RequireAdmin` + RBAC backend)**:
+    - `AdminPage.tsx` com **Visão geral**, **Inteligência Artificial (`AdminAISettingsView.tsx`)** com cards dedicados para **OpenAI**, **Google Gemini** e **DeepSeek** (modelo, chave criptografada mascarada, validar conexão, salvar/ativar, remover chave, provedor ativo), **Usuários e permissões (`AdminUsersView.tsx`)**, **Instituições (`AdminOrganizationsView.tsx`)**, **Configurações da plataforma (`AdminPlatformSettingsView.tsx`)** e **Auditoria (`AdminAuditView.tsx`)**.
+  - **Estudar → Conteúdos baixados (`/learn/downloads`)**:
+    - `DownloadedContentPage.tsx` com status da conexão, espaço estimado, pendências, última sincronização (`lastSyncedAt`), lista de lições offline do IndexedDB, botão Sincronizar e remoção de downloads — preservando todos os dados locais.
+  - **Navegação mobile-first (`Navigation.tsx`, `AppShell.tsx`)**:
+    - Menu desktop com `Início`, `Estudar`, `Revisar`, `Builder`, `Docente`, `Perfil` e `Administração` (somente admins).
+    - Menu mobile com até 5 itens + drawer `Mais` com safe-area iOS (`env(safe-area-inset-top/bottom)`).
+  - **Backend**:
+    - Novos endpoints sem migration: `POST /api/v1/users/me/change-password`, `GET /api/v1/users/me/sessions`, `DELETE /api/v1/users/me/sessions/<id>`, verificação opcional de senha em `DELETE /api/v1/users/me`, validação de `avatar_url` e campos de progresso somente leitura em `GET /api/v1/users/me/achievements`.
+    - Qualidade verificada: `ruff check app migrations tests` limpo; `pytest` **`25/25`** no banco isolado `duogooses_test`.
+  - **Frontend**:
+    - Qualidade verificada: `npm run typecheck`, `npm run lint` (0 erros), `npm test` (**`26/26`** passando) e build PWA no Docker.
+
+- **Ganso IA — Infraestrutura Multi-Provedor e Criptografia em Repouso — CONFIRMADO**:
   - **Backend**:
     - Migration aditiva/reversível `0009_ai_provider_settings.py` (tabela `ai_provider_settings`) + `backend/app/core/crypto.py` (criptografia Fernet `enc:v1:` em repouso via `cryptography`, máscara `mask_api_key`).
     - `backend/app/modules/ai_tutor/providers.py`: suporte unificado para **OpenAI**, **Google Gemini** (`x-goog-api-key`) e **DeepSeek**, validação leve de chave (`validate_provider_api_key`), resolução automática de provedor ativo (`get_ai_provider()` lendo DB → env → fallback local) e método base `generate_text` pronto para futuras features de IA.

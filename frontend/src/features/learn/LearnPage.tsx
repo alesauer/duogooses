@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { BookOpen, CloudOff, Layers, Route } from 'lucide-react';
+import { BookOpen, CloudDownload, CloudOff, Layers, Route } from 'lucide-react';
 import { useOnlineStatus } from '@/adapters/connectivity';
 import { api } from '@/api/endpoints';
 import { LearningPath, LessonNode } from '@/components/learning-ui/LearningPath';
@@ -20,6 +20,7 @@ export function LearnPage() {
   const [toast, setToast] = useState<string | null>(null);
 
   const downloadedLessons = useOfflineStore((s) => s.downloadedLessons);
+  const queuedEventsCount = useOfflineStore((s) => s.queuedEvents.length);
   const downloadLesson = useOfflineStore((s) => s.downloadLesson);
   const removeDownload = useOfflineStore((s) => s.removeDownload);
   const downloadedIds = useMemo(
@@ -86,15 +87,26 @@ export function LearnPage() {
     return (
       <div className="space-y-5">
         <Card className="border-amber-300 bg-amber-50/80">
-          <div className="flex items-center gap-3">
-            <CloudOff className="h-6 w-6 text-amber-700" aria-hidden="true" />
-            <div>
-              <h1 className="text-lg font-black text-slate-900">Modo Offline Ativo</h1>
-              <p className="text-xs font-semibold text-slate-700">
-                Você pode executar suas lições baixadas abaixo. Suas respostas ficarão na fila para
-                validação autoritativa no servidor assim que reconectar.
-              </p>
+          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+            <div className="flex items-center gap-3">
+              <CloudOff className="h-6 w-6 shrink-0 text-amber-700" aria-hidden="true" />
+              <div>
+                <h1 className="text-lg font-black text-slate-900">Modo Offline Ativo</h1>
+                <p className="text-xs font-semibold text-slate-700">
+                  Você pode executar suas lições baixadas abaixo. Suas respostas ficarão na fila
+                  para validação autoritativa no servidor assim que reconectar.
+                </p>
+              </div>
             </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => navigate('/learn/downloads')}
+              className="w-full shrink-0 sm:w-auto"
+            >
+              <CloudDownload className="h-4 w-4" aria-hidden="true" /> Gerenciar downloads
+            </Button>
           </div>
         </Card>
 
@@ -144,11 +156,32 @@ export function LearnPage() {
             Escolha uma disciplina publicada e avance lição por lição.
           </p>
         </div>
-        {isAuthor && (
-          <Button variant="outline" size="sm" onClick={() => navigate('/builder')}>
-            <Layers className="h-4 w-4" aria-hidden="true" /> Gerenciar no Builder
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => navigate('/learn/downloads')}
+            className="w-full sm:w-auto"
+          >
+            <CloudDownload className="h-4 w-4 text-[#1CB0F6]" aria-hidden="true" />
+            Conteúdos baixados ({downloadedLessons.length})
+            {queuedEventsCount > 0 && (
+              <Badge tone="sky" className="ml-1">
+                {queuedEventsCount} pendente{queuedEventsCount > 1 ? 's' : ''}
+              </Badge>
+            )}
           </Button>
-        )}
+          {isAuthor && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigate('/builder')}
+              className="w-full sm:w-auto"
+            >
+              <Layers className="h-4 w-4" aria-hidden="true" /> Gerenciar no Builder
+            </Button>
+          )}
+        </div>
       </div>
 
       {toast && (
