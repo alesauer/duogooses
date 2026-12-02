@@ -1760,8 +1760,22 @@ def admin_update_gamification_settings():
 @require_roles("platform_admin")
 def admin_update_gamification_levels():
     ctx = get_current_access()
+    ensure_gamification_catalog()
     payload = LevelsUpdateRequest.model_validate(request.get_json(silent=True) or {})
     sorted_levels = sorted(payload.levels, key=lambda item: item.level)
+    seen_levels = {item.level for item in sorted_levels}
+    if len(seen_levels) != len(sorted_levels):
+        raise AppError(
+            "DUPLICATE_LEVEL",
+            "Não é permitido repetir o mesmo número de nível.",
+            422,
+        )
+    if sorted_levels[0].min_xp != 0:
+        raise AppError(
+            "INVALID_LEVEL_PROGRESSION",
+            "O nível inicial deve começar com 0 XP mínimo.",
+            422,
+        )
 
     prev_xp = -1
     for item in sorted_levels:
@@ -1809,6 +1823,7 @@ def admin_update_gamification_levels():
 @require_roles("platform_admin")
 def admin_create_achievement():
     ctx = get_current_access()
+    ensure_gamification_catalog()
     payload = AchievementCreateRequest.model_validate(request.get_json(silent=True) or {})
     slug = _slugify(payload.slug or payload.title).replace("-", "_")
     if db.session.scalar(select(Achievement).where(Achievement.slug == slug)) is not None:

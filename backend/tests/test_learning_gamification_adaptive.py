@@ -304,3 +304,250 @@ def test_streak_respects_user_timezone(app, auth_helpers):
 
         assert s_sp.last_active_local_date.isoformat() == "2026-11-28"
         assert s_jp.last_active_local_date.isoformat() == "2026-11-29"
+
+
+def test_gamification_full_rules_daily_cap_streak_freeze_bonus_min_xp_and_achievements(
+    app, client, auth_helpers
+):
+    """End-to-end audit of ALL gamification engine rules: daily XP cap, anti-farming,
+    min XP for streak, default freezes, streak bonus, broken streak display,
+    inactive achievement guard, perfect_lessons threshold > 1 and level validation."""
+    from datetime import timedelta
+
+    from sqlalchemy import select
+
+    from app.core.time import utcnow
+    from app.extensions import db
+    from app.modules.auth.models import User
+    from app.modules.gamification.models import StreakRecord, XPTransaction
+    from app.modules.gamification.service import update_user_streak
+
+    admin = auth_helpers.register("admin.gam.full@uni.edu.br")
+    student = auth_helpers.register("aluno.gam.full@uni.edu.br", timezone="America/Sao_Paulo")
+    auth_helpers.set_global_roles(admin["user"]["id"], ["platform_admin"])
+    h_admin = auth_helpers.auth_headers(admin["access_token"])
+    h_student = auth_helpers.auth_headers(student["access_token"])
+
+    # 1. Configure custom admin gamification rules
+    rules_payload = {
+        "xp_easy": 20,
+        "xp_medium": 30,
+        "xp_hard": 40,
+        "xp_lesson_complete": 25,
+        "xp_accuracy_bonus": 10,
+        "xp_streak_bonus": 15,
+        "xp_daily_cap": 60,
+        "anti_farming_cooldown_hours": 12,
+        "default_timezone": "America/Sao_Paulo",
+        "streak_min_xp_per_day": 20,
+        "streak_default_freezes": 2,
+    }
+    upd = client.put("/api/v1/admin/gamification/settings", headers=h_admin, json=rules_payload)
+    assert upd.status_code == 200
+
+    # Level validation guards: reject duplicate level & non-zero starting min_xp
+    assert (
+        client.put(
+            "/api/v1/admin/gamification/levels",
+            headers=h_admin,
+            json={
+                "levels": [
+                    {"level": 1, "name": "Base", "min_xp": 0},
+                    {"level": 1, "name": "Dup", "min_xp": 50},
+                ]
+            },
+        ).status_code
+        == 422
+    )
+    assert (
+        client.put(
+            "/api/v1/admin/gamification/levels",
+            headers=h_admin,
+            json={"levels": [{"level": 1, "name": "Base", "min_xp": 10}]},
+        ).status_code
+        == 422
+    )
+
+    # Create 1 inactive achievement (must NEVER unlock) + 1 perfect_lessons threshold=2 achievement
+    inact = client.post(
+        "/api/v1/admin/gamification/achievements",
+        headers=h_admin,
+        json={
+            "title": "Conquista Desativada",
+            "description": "Não deve desbloquear",
+            "criteria_type": "lessons_completed",
+            "criteria_threshold": 1,
+            "xp_reward": 50,
+            "is_active": False,
+        },
+    )
+    assert inact.status_code == 201
+    perf2 = client.post(
+        "/api/v1/admin/gamification/achievements",
+        headers=h_admin,
+        json={
+            "title": "Duas Perfeitas",
+            "description": "Concluir 2 lições perfeitas",
+            "criteria_type": "perfect_lessons",
+            "criteria_threshold": 2,
+            "xp_reward": 50,
+            "is_active": True,
+        },
+    )
+    assert perf2.status_code == 201
+
+    _subj, _comp, lesson = _create_published_lesson_with_all_types(client, h_admin)
+    started = client.post(
+        "/api/v1/lesson-sessions", headers=h_student, json={"lesson_id": lesson["id"]}
+    ).get_json()
+    session_id = started["session"]["id"]
+    acts = started["lesson"]["activities"]
+
+    # 2. Wrong answer (0 XP < streak_min_xp_per_day=20) must NOT activate streak!
+    wrong = client.post(
+        "/api/v1/attempts",
+        headers=h_student,
+        json={
+            "activity_version_id": acts[0]["activity_version_id"],
+            "lesson_session_id": session_id,
+            "submitted_answer": {"selected_option_ids": ["b"]},
+            "client_event_id": "gam-wrong-1",
+        },
+    )
+    assert wrong.status_code == 200
+    assert wrong.get_json()["xp_awarded"] == 0
+
+    g0 = client.get("/api/v1/gamification/me", headers=h_student).get_json()
+    assert g0["streak"]["current"] == 0
+    assert g0["streak"]["active_today"] is False
+    assert g0["streak"]["freeze_tokens"] == 2  # respects streak_default_freezes=2!
+
+    # 3. Daily XP cap enforcement (cap=60): easy(20) + easy(20) + medium(30->clamped 20) + medium(0)
+    correct_payloads = [
+        {"selected_option_ids": ["a"]},
+        {"value": True},
+        {"pairs": {"l1": "r1", "l2": "r2"}},
+        {"ordered_ids": ["o1", "o2", "o3"]},
+        {"rating": "good"},
+        {"blanks": {"b1": "tangente"}},
+    ]
+    awarded_list = []
+    for idx, (act, ans) in enumerate(zip(acts, correct_payloads, strict=True)):
+        r = client.post(
+            "/api/v1/attempts",
+            headers=h_student,
+            json={
+                "activity_version_id": act["activity_version_id"],
+                "lesson_session_id": session_id,
+                "submitted_answer": ans,
+                "client_event_id": f"gam-ok-{idx}",
+            },
+        )
+        assert r.status_code == 200
+        awarded_list.append(r.get_json()["xp_awarded"])
+
+    assert awarded_list == [20, 20, 20, 0, 0, 0]
+
+    # Streak is now active because earned today (60) >= streak_min_xp_per_day (20)
+    g1 = client.get("/api/v1/gamification/me", headers=h_student).get_json()
+    assert g1["streak"]["current"] == 1
+    assert g1["streak"]["active_today"] is True
+    assert g1["streak"]["freeze_tokens"] == 2
+
+    # 4. Anti-farming cooldown: raise cap to 500, retry same activity with new event_id -> 0 XP
+    assert (
+        client.put(
+            "/api/v1/admin/gamification/settings",
+            headers=h_admin,
+            json={**rules_payload, "xp_daily_cap": 500},
+        ).status_code
+        == 200
+    )
+    farm = client.post(
+        "/api/v1/attempts",
+        headers=h_student,
+        json={
+            "activity_version_id": acts[0]["activity_version_id"],
+            "lesson_session_id": session_id,
+            "submitted_answer": {"selected_option_ids": ["a"]},
+            "client_event_id": "gam-farm-new-id",
+        },
+    )
+    assert farm.status_code == 200
+    assert farm.get_json()["xp_awarded"] == 0
+
+    # 5. Complete 1st perfect lesson -> verify achievements
+    comp_res = client.post(
+        f"/api/v1/lesson-sessions/{session_id}/complete", headers=h_student
+    ).get_json()
+    unlocked_slugs = {a["slug"] for a in comp_res["newly_unlocked_achievements"]}
+    assert "first_lesson" in unlocked_slugs
+    assert "perfect_lesson" in unlocked_slugs
+    # Inactive achievement MUST NOT unlock, and perfect_lessons threshold=2 MUST NOT unlock on 1st!
+    assert "conquista_desativada" not in unlocked_slugs
+    assert "duas_perfeitas" not in unlocked_slugs
+
+    my_ach = client.get("/api/v1/users/me/achievements", headers=h_student).get_json()["items"]
+    by_slug = {a["slug"]: a for a in my_ach}
+    assert "conquista_desativada" not in by_slug  # hidden while locked & inactive
+    assert by_slug["duas_perfeitas"]["unlocked"] is False
+    assert by_slug["duas_perfeitas"]["current_progress"] == 1
+
+    # Deactivating an ALREADY-UNLOCKED achievement preserves it for the student
+    first_lesson_id = by_slug["first_lesson"]["id"]
+    assert (
+        client.patch(
+            f"/api/v1/admin/gamification/achievements/{first_lesson_id}",
+            headers=h_admin,
+            json={"is_active": False},
+        ).status_code
+        == 200
+    )
+    my_ach_after = client.get("/api/v1/users/me/achievements", headers=h_student).get_json()[
+        "items"
+    ]
+    assert any(a["slug"] == "first_lesson" and a["unlocked"] is True for a in my_ach_after)
+
+    # 6. Multi-day streak bonus (+15 XP), freeze consumption, and stale broken streak live display
+    with app.app_context():
+        u = db.session.get(User, student["user"]["id"])
+        assert u is not None
+        base_dt = utcnow()
+        # Reset streak record to deterministic Day 1 (base_dt - 5 days)
+        sr = db.session.get(StreakRecord, u.id)
+        assert sr is not None
+        db.session.delete(sr)
+        db.session.flush()
+
+        d1 = base_dt - timedelta(days=5)
+        d2 = base_dt - timedelta(days=4)
+        d4 = base_dt - timedelta(days=2)  # skipped d3 -> should consume 1 of 2 freezes
+
+        s1 = update_user_streak(u, event_utc=d1)
+        assert s1 is not None and s1.current_streak == 1 and s1.freeze_tokens == 2
+
+        s2 = update_user_streak(u, event_utc=d2)
+        assert s2 is not None and s2.current_streak == 2 and s2.freeze_tokens == 2
+
+        s4 = update_user_streak(u, event_utc=d4)
+        assert s4 is not None and s4.current_streak == 3 and s4.freeze_tokens == 1
+        assert s4.longest_streak == 3
+
+        # Confirm streak_bonus (+15 XP) was awarded for d2 and d4 (2 times = 30 XP)
+        streak_txs = db.session.scalars(
+            select(XPTransaction).where(
+                XPTransaction.user_id == u.id,
+                XPTransaction.source_type == "streak_bonus",
+            )
+        ).all()
+        assert len(streak_txs) == 2
+        assert all(tx.amount == 15 for tx in streak_txs)
+
+        # Simulate stale streak broken 10 days ago
+        s4.last_active_local_date = (base_dt - timedelta(days=10)).date()
+        db.session.commit()
+
+    g_broken = client.get("/api/v1/gamification/me", headers=h_student).get_json()
+    assert g_broken["streak"]["current"] == 0
+    assert g_broken["streak"]["longest"] == 3
+    assert g_broken["streak"]["active_today"] is False

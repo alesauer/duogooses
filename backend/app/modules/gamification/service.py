@@ -185,6 +185,26 @@ def ensure_gamification_catalog() -> None:
     db.session.flush()
 
 
+def _compute_user_today_xp(user: User, reference_utc: datetime | None = None) -> int:
+    """Computes total XP earned today in the user's explicit IANA timezone."""
+    rules = get_active_gamification_rules()
+    tz_name = user.timezone or str(rules["default_timezone"])
+    tz = safe_zoneinfo(tz_name)
+    now_utc = reference_utc or utcnow()
+    local_now = now_utc.astimezone(tz)
+    local_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    utc_start = local_start.astimezone(safe_zoneinfo("UTC"))
+    return int(
+        db.session.scalar(
+            select(func.coalesce(func.sum(XPTransaction.amount), 0)).where(
+                XPTransaction.user_id == user.id,
+                XPTransaction.created_at >= utc_start,
+            )
+        )
+        or 0
+    )
+
+
 def award_xp_idempotent(
     *,
     user_id: uuid.UUID,
@@ -194,8 +214,9 @@ def award_xp_idempotent(
     idempotency_key: str,
     metadata: dict[str, Any] | None = None,
     apply_cooldown: bool = False,
+    apply_daily_cap: bool = True,
 ) -> int:
-    """Appends an immutable XP transaction idempotently. Never duplicates on replay."""
+    """Appends an immutable XP transaction idempotently. Enforces cooldown and daily XP cap."""
     if amount <= 0:
         return 0
 
@@ -208,9 +229,10 @@ def award_xp_idempotent(
     if existing is not None:
         return 0
 
+    rules = get_active_gamification_rules()
+
     # Anti-farming repetition rule (RF-056): block rapid XP farming on the same source
     if apply_cooldown and source_id:
-        rules = get_active_gamification_rules()
         cooldown_hours = max(0, int(rules["anti_farming_cooldown_hours"]))
         if cooldown_hours > 0:
             cutoff = utcnow() - timedelta(hours=cooldown_hours)
@@ -225,13 +247,29 @@ def award_xp_idempotent(
             if recent is not None:
                 return 0
 
+    tx_meta = dict(metadata or {})
+
+    # Daily XP cap enforcement for study XP (achievements/missions exempt)
+    if apply_daily_cap:
+        daily_cap = int(rules["xp_daily_cap"])
+        if daily_cap > 0:
+            user_row = db.session.get(User, user_id)
+            if user_row is not None:
+                today_xp = _compute_user_today_xp(user_row)
+                remaining = max(0, daily_cap - today_xp)
+                if remaining <= 0:
+                    return 0
+                if amount > remaining:
+                    tx_meta["daily_cap_clamped_from"] = amount
+                    amount = remaining
+
     tx = XPTransaction(
         user_id=user_id,
         amount=amount,
         source_type=source_type,
         source_id=source_id,
         idempotency_key=idempotency_key,
-        metadata_json=metadata or {},
+        metadata_json=tx_meta,
     )
     try:
         with db.session.begin_nested():
@@ -242,20 +280,33 @@ def award_xp_idempotent(
     return amount
 
 
-def update_user_streak(user: User, event_utc: datetime | None = None) -> StreakRecord:
-    """Timezone-aware daily streak update (RF-052 / Critical Case #9)."""
+def update_user_streak(
+    user: User,
+    event_utc: datetime | None = None,
+    *,
+    enforce_min_xp: bool = False,
+) -> StreakRecord | None:
+    """Timezone-aware daily streak update (RF-052 / Critical Case #9) with freeze & streak bonus."""
+    rules = get_active_gamification_rules()
     now_utc = event_utc or utcnow()
-    tz = safe_zoneinfo(user.timezone)
+    tz = safe_zoneinfo(user.timezone or str(rules["default_timezone"]))
     local_today = now_utc.astimezone(tz).date()
+    default_freezes = max(0, int(rules["streak_default_freezes"]))
 
     record = db.session.get(StreakRecord, user.id)
+
+    if enforce_min_xp:
+        min_xp_day = max(0, int(rules["streak_min_xp_per_day"]))
+        if min_xp_day > 0 and _compute_user_today_xp(user, reference_utc=now_utc) < min_xp_day:
+            return record
+
     if record is None:
         record = StreakRecord(
             user_id=user.id,
             current_streak=1,
             longest_streak=1,
             last_active_local_date=local_today,
-            freeze_tokens=1,
+            freeze_tokens=default_freezes,
         )
         db.session.add(record)
         db.session.flush()
@@ -264,22 +315,42 @@ def update_user_streak(user: User, event_utc: datetime | None = None) -> StreakR
     if record.last_active_local_date == local_today:
         return record
 
+    streak_extended = False
     if record.last_active_local_date is None:
         record.current_streak = 1
     else:
         delta_days = (local_today - record.last_active_local_date).days
+        if delta_days < 0:
+            # Late/out-of-order offline event from an older local date should not corrupt streak
+            return record
         if delta_days == 1:
             record.current_streak += 1
+            streak_extended = True
         elif delta_days == 2 and record.freeze_tokens > 0:
             # Consume 1 streak freeze gracefully without punishing the learner
             record.freeze_tokens -= 1
             record.current_streak += 1
+            streak_extended = True
         elif delta_days > 1:
             record.current_streak = 1
 
     record.longest_streak = max(record.longest_streak, record.current_streak)
     record.last_active_local_date = local_today
     db.session.flush()
+
+    # Award configured streak bonus once per consecutive day (current_streak >= 2)
+    streak_bonus = max(0, int(rules["xp_streak_bonus"]))
+    if streak_extended and record.current_streak >= 2 and streak_bonus > 0:
+        award_xp_idempotent(
+            user_id=user.id,
+            amount=streak_bonus,
+            source_type="streak_bonus",
+            source_id=local_today.isoformat(),
+            idempotency_key=f"streak_bonus:{local_today.isoformat()}",
+            metadata={"streak_days": record.current_streak},
+            apply_daily_cap=False,
+        )
+
     return record
 
 
@@ -336,10 +407,13 @@ def advance_missions_and_achievements(
                 source_type="mission_bonus",
                 source_id=str(m.id),
                 idempotency_key=f"mission:{m.slug}:{period_key}",
+                apply_daily_cap=False,
             )
 
-    # Evaluate achievements
-    total_xp = (
+    # Evaluate active achievements only (never revokes already-unlocked achievements)
+    from app.modules.learning.models import LessonSession
+
+    total_xp = int(
         db.session.scalar(
             select(func.coalesce(func.sum(XPTransaction.amount), 0)).where(
                 XPTransaction.user_id == user.id
@@ -347,6 +421,19 @@ def advance_missions_and_achievements(
         )
         or 0
     )
+    perfect_lessons_count = int(
+        db.session.scalar(
+            select(func.count(LessonSession.id)).where(
+                LessonSession.user_id == user.id,
+                LessonSession.status == "completed",
+                LessonSession.score_pct >= 100.0,
+            )
+        )
+        or 0
+    )
+    if is_perfect_lesson and perfect_lessons_count == 0:
+        perfect_lessons_count = 1
+
     streak = db.session.get(StreakRecord, user.id)
     streak_days = streak.current_streak if streak else 0
 
@@ -355,10 +442,14 @@ def advance_missions_and_achievements(
             select(UserAchievement.achievement_id).where(UserAchievement.user_id == user.id)
         ).all()
     )
-    all_achievements = db.session.scalars(select(Achievement)).all()
+    active_achievements = db.session.scalars(
+        select(Achievement)
+        .where(Achievement.is_active.is_(True))
+        .order_by(Achievement.display_order.asc(), Achievement.criteria_threshold.asc())
+    ).all()
     newly_unlocked: list[dict[str, Any]] = []
 
-    for ach in all_achievements:
+    for ach in active_achievements:
         if ach.id in existing_ids:
             continue
         unlocked = False
@@ -367,24 +458,27 @@ def advance_missions_and_achievements(
                 ach.criteria_type == "lessons_completed"
                 and total_completed_lessons >= ach.criteria_threshold
             )
-            or ach.criteria_type == "streak_days"
-            and streak_days >= ach.criteria_threshold
-            or ach.criteria_type == "total_xp"
-            and total_xp >= ach.criteria_threshold
-            or ach.criteria_type == "perfect_lessons"
-            and is_perfect_lesson
+            or (ach.criteria_type == "streak_days" and streak_days >= ach.criteria_threshold)
+            or (ach.criteria_type == "total_xp" and total_xp >= ach.criteria_threshold)
+            or (
+                ach.criteria_type == "perfect_lessons"
+                and perfect_lessons_count >= ach.criteria_threshold
+            )
         ):
             unlocked = True
 
         if unlocked:
             db.session.add(UserAchievement(user_id=user.id, achievement_id=ach.id))
-            award_xp_idempotent(
+            existing_ids.add(ach.id)
+            awarded = award_xp_idempotent(
                 user_id=user.id,
                 amount=ach.xp_reward,
                 source_type="achievement_bonus",
                 source_id=str(ach.id),
                 idempotency_key=f"achievement:{ach.slug}",
+                apply_daily_cap=False,
             )
+            total_xp += awarded
             newly_unlocked.append(
                 {
                     "slug": ach.slug,
@@ -420,24 +514,26 @@ def get_gamification_profile(user: User) -> dict[str, Any]:
             current_lvl = lvl
             next_lvl = levels[idx + 1] if idx + 1 < len(levels) else None
 
-    # Compute XP earned today in the user's explicit IANA timezone
-    tz = safe_zoneinfo(user.timezone)
+    rules = get_active_gamification_rules()
+    tz_name = user.timezone or str(rules["default_timezone"])
+    tz = safe_zoneinfo(tz_name)
     local_now = utcnow().astimezone(tz)
-    local_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
-    utc_start = local_start.astimezone(safe_zoneinfo("UTC"))
-    today_xp = (
-        db.session.scalar(
-            select(func.coalesce(func.sum(XPTransaction.amount), 0)).where(
-                XPTransaction.user_id == user.id,
-                XPTransaction.created_at >= utc_start,
-            )
-        )
-        or 0
-    )
+    today_xp = _compute_user_today_xp(user)
 
     streak = db.session.get(StreakRecord, user.id)
     local_today = local_now.date()
     active_today = bool(streak and streak.last_active_local_date == local_today)
+
+    # Compute live effective streak (broken streaks show 0 instead of stale old count)
+    effective_streak = 0
+    if streak and streak.last_active_local_date is not None:
+        delta_days = (local_today - streak.last_active_local_date).days
+        if delta_days <= 1 or (delta_days == 2 and streak.freeze_tokens > 0):
+            effective_streak = streak.current_streak
+        else:
+            effective_streak = 0
+
+    default_freezes = max(0, int(rules["streak_default_freezes"]))
 
     # Missions for current daily/weekly period
     daily_key = local_now.strftime("%Y-%m-%d")
@@ -494,10 +590,10 @@ def get_gamification_profile(user: User) -> dict[str, Any]:
             "timezone": user.timezone,
         },
         "streak": {
-            "current": streak.current_streak if streak else 0,
+            "current": effective_streak,
             "longest": streak.longest_streak if streak else 0,
             "active_today": active_today,
-            "freeze_tokens": streak.freeze_tokens if streak else 1,
+            "freeze_tokens": streak.freeze_tokens if streak else default_freezes,
             "last_active_date": (
                 streak.last_active_local_date.isoformat()
                 if streak and streak.last_active_local_date

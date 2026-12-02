@@ -98,6 +98,11 @@ Mudanças relevantes em ordem cronológica inversa. Não registrar cada alteraç
 - **Frontend**: suporte nativo a `FormData` em `apiFetch`, novo componente mobile-first `LogoUploader.tsx` integrado em **Configurações da plataforma** e **Instituições** (criação/edição), com renderização real do logotipo nos cards e cabeçalho da instituição.
 - **Qualidade**: `ruff` limpo, `pytest` 30/30 (`duogooses_test`), `tsc --noEmit`, `eslint` (0 erros), Vitest 32/32 e build PWA.
 
+## [2026-12-01] Auditoria e Correção Completa do Motor de Gamificação
+- **Motor de Gamificação (`backend/app/modules/gamification/`)**: aplicadas 11 correções cobrindo limite diário de XP (`xp_daily_cap`), bônus diário de sequência (`xp_streak_bonus`), XP mínimo para contar streak (`streak_min_xp_per_day`), freezes padrão configuráveis (`streak_default_freezes`), cálculo em tempo real de streak quebrado, respeito a `is_active`/`display_order` em conquistas (preservando conquistas já desbloqueadas), contagem real de `perfect_lessons` com meta `> 1`, validação de níveis duplicados/base 0 XP e inicialização garantida do catálogo antes de conquistas customizadas.
+- **Frontend**: invalidação do cache `['achievements']` ao concluir lição (`LessonRunnerPage.tsx`), rótulos em português no `AdminGamificationView.tsx` e pluralização de proteções no `StreakWidget`.
+- **Qualidade**: `ruff` limpo, `pytest` 31/31 (`duogooses_test`), `tsc --noEmit`, `eslint` (0 erros), Vitest 32/32 e build PWA.
+
 ## [2026-12-01] Integração com Resend (E-mails Transacionais) na Central de Integrações
 - **Backend (`backend/app/core/email.py`, `admin/routes.py`, `auth/routes.py`)**: serviço transacional Resend sem novas dependências de produção, chave de API criptografada em repouso via Fernet (`integration_configs`), validação ao vivo (suporte a Full Access + Sending Access), disparo de e-mail de teste e envio automático em convites de usuário, reset administrativo de acesso e recuperação de senha.
 - **Frontend (`AdminIntegrationsView.tsx`)**: novo bloco mobile-first **Resend — E-mails Transacionais** em Administração → Integrações com chave mascarada, remetente, `Reply-To`, URL base, domínios verificados clicáveis, validação ao vivo e formulário de e-mail de teste.

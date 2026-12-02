@@ -1,8 +1,13 @@
 # Session Handoff
 
-Data: 2026-12-01 (Upload Seguro de Logotipos + Integração Resend)
+Data: 2026-12-01 (Auditoria Completa e Blindagem do Motor de Gamificação)
 
 ## Estado Atual (CONFIRMADO)
+
+- **Auditoria & Correção Completa da Gamificação — CONFIRMADO**:
+  - Conectadas integralmente ao motor (`backend/app/modules/gamification/service.py` + `routes.py` + `learning/service.py` + `admin/routes.py`) todas as regras configuradas no Admin: **limite diário de XP (`xp_daily_cap`)**, **bônus por sequência (`xp_streak_bonus`)**, **XP mínimo diário para contar streak (`streak_min_xp_per_day`)**, **freezes padrão (`streak_default_freezes`)**, **conquistas ativas/inativas e ordenação (`is_active`/`display_order`)**, **contagem real de `perfect_lessons` com meta > 1**, **cálculo em tempo real de streak quebrado**, **validação de níveis (sem duplicados e nível inicial em 0 XP)** e **inicialização segura do catálogo antes de criar conquista customizada**.
+  - Frontend: invalidação de `['achievements']` ao concluir lição em `LessonRunnerPage.tsx`, rótulos em português no `AdminGamificationView.tsx` e pluralização correta no `StreakWidget`.
+  - **Qualidade verificada**: Backend `ruff` limpo + `pytest` **`31/31`** (`duogooses_test`); Frontend `tsc --noEmit`, `eslint` (0 erros), Vitest **`32/32`** e build PWA no Docker.
 
 - **Upload Seguro de Logotipos (Plataforma e Instituições) — CONFIRMADO**:
   - **Backend**: `POST /api/v1/admin/uploads/logo` (≤ 2 MB, validação por magic bytes PNG/JPG/WebP/GIF, nome aleatório seguro, auditoria) + `GET /api/v1/admin/uploads/logos/<filename>` (`nosniff`, cache imutável, regex estrita) com volume persistente `duogooses_uploads:/app/uploads` em `docker-compose.yml` e `docker-compose.dokploy.yml`.

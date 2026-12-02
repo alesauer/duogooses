@@ -56,7 +56,7 @@ export function StreakWidget({
       </div>
       <Badge tone="sky" className="shrink-0">
         <Shield className="h-3.5 w-3.5" aria-hidden="true" />
-        {streak.freeze_tokens} proteção
+        {streak.freeze_tokens} {streak.freeze_tokens === 1 ? 'proteção' : 'proteções'}
       </Badge>
     </Card>
   );

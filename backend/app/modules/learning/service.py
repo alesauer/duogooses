@@ -237,7 +237,7 @@ def submit_activity_attempt(
         is_correct=grade.is_correct,
         score=grade.score,
     )
-    update_user_streak(ctx.user)
+    update_user_streak(ctx.user, enforce_min_xp=True)
     advance_missions_and_achievements(user=ctx.user, xp_delta=xp_awarded)
     db.session.commit()
 
@@ -340,7 +340,7 @@ def complete_lesson_session(
                 apply_cooldown=True,
             )
 
-        update_user_streak(ctx.user, event_utc=now)
+        update_user_streak(ctx.user, event_utc=now, enforce_min_xp=True)
         completed_lessons_total = (
             db.session.scalar(
                 select(func.count(ProgressRecord.id)).where(

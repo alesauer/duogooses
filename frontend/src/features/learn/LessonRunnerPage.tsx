@@ -210,6 +210,7 @@ export function LessonRunnerPage() {
         const comp = await api.completeLessonSession(session.id);
         setCompletion(comp);
         void queryClient.invalidateQueries({ queryKey: ['gamification'] });
+        void queryClient.invalidateQueries({ queryKey: ['achievements'] });
         void queryClient.invalidateQueries({ queryKey: ['progress'] });
         void queryClient.invalidateQueries({ queryKey: ['mastery'] });
         void queryClient.invalidateQueries({ queryKey: ['reviews'] });
@@ -228,7 +229,7 @@ export function LessonRunnerPage() {
           scorePct={completion?.session.score_pct ?? session?.score_pct ?? 100}
           totalXpEarned={earnedXp}
           completionBonusXp={completion?.completion_bonus_xp ?? 0}
-          streakDays={completion?.gamification.streak.current ?? 1}
+          streakDays={completion?.gamification.streak.current ?? 0}
           offlineQueued={offlineMode}
           newlyUnlockedAchievements={completion?.newly_unlocked_achievements ?? []}
           onContinue={() => navigate(previewMode ? '/builder' : '/learn')}

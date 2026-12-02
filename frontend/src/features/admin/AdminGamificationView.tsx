@@ -22,6 +22,13 @@ import { Input } from '@/components/ui/Input';
 
 type GamTab = 'xp' | 'levels' | 'streak' | 'achievements';
 
+const CRITERIA_LABELS: Record<AdminAchievementDefinition['criteria_type'], string> = {
+  lessons_completed: 'Lições concluídas',
+  streak_days: 'Dias seguidos (streak)',
+  total_xp: 'XP acumulado',
+  perfect_lessons: 'Lições perfeitas (100%)',
+};
+
 function errMsg(err: unknown, fallback: string): string {
   if (err && typeof err === 'object' && 'message' in err && typeof err.message === 'string') {
     return err.message;
@@ -556,7 +563,8 @@ export function AdminGamificationView() {
                   </div>
                   <p className="text-xs font-semibold text-slate-600">{a.description}</p>
                   <p className="text-[11px] font-bold text-slate-400">
-                    Critério: {a.criteria_type} ≥ {a.criteria_threshold}
+                    Critério: {CRITERIA_LABELS[a.criteria_type] ?? a.criteria_type} ≥{' '}
+                    {a.criteria_threshold}
                   </p>
                 </div>
                 <div className="flex items-center justify-between border-t border-slate-100 pt-2">

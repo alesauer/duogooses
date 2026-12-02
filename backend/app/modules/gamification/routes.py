@@ -39,7 +39,9 @@ def list_achievements():
     ensure_gamification_catalog()
     db.session.commit()
     rows = db.session.scalars(
-        select(Achievement).order_by(Achievement.criteria_threshold.asc())
+        select(Achievement)
+        .where(Achievement.is_active.is_(True))
+        .order_by(Achievement.display_order.asc(), Achievement.criteria_threshold.asc())
     ).all()
     return jsonify(
         {
@@ -68,7 +70,9 @@ def my_achievements():
     db.session.commit()
 
     all_ach = db.session.scalars(
-        select(Achievement).order_by(Achievement.criteria_threshold.asc())
+        select(Achievement).order_by(
+            Achievement.display_order.asc(), Achievement.criteria_threshold.asc()
+        )
     ).all()
     unlocked = {
         ua.achievement_id: ua.unlocked_at
@@ -76,6 +80,8 @@ def my_achievements():
             select(UserAchievement).where(UserAchievement.user_id == ctx.user_id)
         ).all()
     }
+    # Keep already-unlocked achievements even if later deactivated; hide inactive locked ones
+    visible_ach = [a for a in all_ach if a.is_active or a.id in unlocked]
 
     # Read-only metrics for displaying achievement progress without altering XP or unlock rules
     lessons_completed = int(
@@ -131,7 +137,7 @@ def my_achievements():
     }
 
     items = []
-    for a in all_ach:
+    for a in visible_ach:
         is_unlocked = a.id in unlocked
         raw_progress = progress_by_type.get(a.criteria_type, 0)
         current_progress = (
