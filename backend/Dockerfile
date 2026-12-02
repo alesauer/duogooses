@@ -30,7 +30,7 @@ COPY alembic.ini ./
 COPY migrations ./migrations
 COPY app ./app
 
-RUN chown -R appuser:appuser /app
+RUN mkdir -p /app/uploads/logos && chown -R appuser:appuser /app
 USER appuser
 
 EXPOSE 5000

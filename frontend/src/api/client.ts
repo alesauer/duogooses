@@ -58,12 +58,14 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
   const url = `${API_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
   const method = options.method ?? 'GET';
 
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+
   const buildHeaders = (token: string | null): Record<string, string> => {
     const headers: Record<string, string> = {
       Accept: 'application/json',
       ...options.headers,
     };
-    if (options.body !== undefined) {
+    if (options.body !== undefined && !isFormData) {
       headers['Content-Type'] = 'application/json';
     }
     if (token && !options.skipAuth) {
@@ -81,7 +83,12 @@ export async function apiFetch<T>(path: string, options: RequestOptions = {}): P
       method,
       credentials: 'include',
       headers: buildHeaders(token),
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      body:
+        options.body === undefined
+          ? undefined
+          : isFormData
+            ? (options.body as FormData)
+            : JSON.stringify(options.body),
     });
 
   let response = await execute(bridge.getAccessToken());

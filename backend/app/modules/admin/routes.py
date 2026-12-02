@@ -3,9 +3,10 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import timedelta
+from pathlib import Path
 from typing import Any, Literal
 
-from flask import current_app, jsonify, request
+from flask import current_app, jsonify, request, send_from_directory
 from flask_smorest import Blueprint
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import func, or_, select, update
@@ -95,12 +96,49 @@ def _slugify(value: str) -> str:
     return cleaned[:100] or f"org-{uuid.uuid4().hex[:8]}"
 
 
+_INTERNAL_LOGO_PATH_RE = re.compile(
+    r"^/api/v1/admin/uploads/logos/logo_[0-9a-f]{32}\.(png|jpg|webp|gif)$"
+)
+_LOGO_FILENAME_RE = re.compile(r"^logo_[0-9a-f]{32}\.(png|jpg|webp|gif)$")
+_LOGO_MIME_BY_EXT = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+
+
+def _detect_image_format(data: bytes) -> tuple[str, str] | None:
+    """Inspects magic bytes strictly (never trusts client Content-Type/extension)."""
+    if len(data) < 12:
+        return None
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png", "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg", "image/jpeg"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return ".webp", "image/webp"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif", "image/gif"
+    return None
+
+
+def _resolve_logos_dir() -> Path:
+    configured = str(current_app.config.get("UPLOAD_DIR", "")).strip()
+    base = Path(configured) if configured else Path(current_app.instance_path) / "uploads"
+    logos_dir = base / "logos"
+    logos_dir.mkdir(parents=True, exist_ok=True)
+    return logos_dir
+
+
 def _validate_http_url(value: str | None) -> str:
     clean = (value or "").strip()
     if not clean:
         return ""
+    if _INTERNAL_LOGO_PATH_RE.match(clean):
+        return clean
     if not (clean.startswith("https://") or clean.startswith("http://")):
-        raise ValueError("URL deve começar com http:// ou https://.")
+        raise ValueError("URL deve começar com http:// ou https:// ou ser um upload válido.")
     return clean
 
 
@@ -2227,3 +2265,84 @@ def admin_send_resend_test_email():
             "message": f"E-mail de teste enviado para {payload.to_email} com sucesso!",
         }
     ), 200
+
+
+# ---------------------------------------------------------------------------
+# 6. UPLOAD SEGURO DE LOGOTIPOS (PLATAFORMA & INSTITUIÇÕES)
+# ---------------------------------------------------------------------------
+
+
+@admin_blp.route("/uploads/logo", methods=["POST"])
+@require_roles("platform_admin", "org_admin")
+@limiter.limit("30 per minute")
+def admin_upload_logo():
+    """Accepts a PNG/JPG/WebP/GIF logo upload (<= 2 MB) verified via magic bytes."""
+    ctx = get_current_access()
+    uploaded = request.files.get("file")
+    if uploaded is None or not uploaded.filename:
+        raise AppError("VALIDATION_ERROR", "Selecione um arquivo de imagem para enviar.", 422)
+
+    max_bytes = int(current_app.config.get("MAX_LOGO_UPLOAD_BYTES", 2 * 1024 * 1024))
+    raw = uploaded.stream.read(max_bytes + 1)
+    if not raw:
+        raise AppError("VALIDATION_ERROR", "O arquivo enviado está vazio.", 422)
+    if len(raw) > max_bytes:
+        raise AppError(
+            "FILE_TOO_LARGE",
+            "O logotipo excede o limite máximo de 2 MB.",
+            422,
+        )
+
+    detected = _detect_image_format(raw)
+    if detected is None:
+        raise AppError(
+            "INVALID_IMAGE_FORMAT",
+            "Formato não suportado. Envie uma imagem PNG, JPG, WebP ou GIF válida.",
+            422,
+        )
+    ext, mime_type = detected
+
+    filename = f"logo_{uuid.uuid4().hex}{ext}"
+    logos_dir = _resolve_logos_dir()
+    dest = logos_dir / filename
+    dest.write_bytes(raw)
+
+    public_url = f"/api/v1/admin/uploads/logos/{filename}"
+    record_audit_log(
+        "admin.logo_uploaded",
+        "logo_asset",
+        None,
+        actor_user_id=ctx.user_id,
+        metadata={"filename": filename, "mime_type": mime_type, "size_bytes": len(raw)},
+    )
+    db.session.commit()
+    return jsonify(
+        {
+            "url": public_url,
+            "filename": filename,
+            "mime_type": mime_type,
+            "size_bytes": len(raw),
+        }
+    ), 201
+
+
+@admin_blp.route("/uploads/logos/<filename>", methods=["GET"])
+def admin_serve_logo(filename: str):
+    """Serves uploaded logos safely with immutable cache and nosniff headers."""
+    if not _LOGO_FILENAME_RE.match(filename):
+        raise AppError("NOT_FOUND", "Logotipo não encontrado.", 404)
+    logos_dir = _resolve_logos_dir()
+    file_path = logos_dir / filename
+    if not file_path.is_file():
+        raise AppError("NOT_FOUND", "Logotipo não encontrado.", 404)
+
+    ext = file_path.suffix.lower()
+    resp = send_from_directory(
+        logos_dir,
+        filename,
+        mimetype=_LOGO_MIME_BY_EXT.get(ext, "application/octet-stream"),
+        max_age=31536000,
+    )
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    return resp

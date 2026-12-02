@@ -1,8 +1,13 @@
 # Session Handoff
 
-Data: 2026-12-01 (Integração Transacional Resend na Central de Integrações)
+Data: 2026-12-01 (Upload Seguro de Logotipos + Integração Resend)
 
 ## Estado Atual (CONFIRMADO)
+
+- **Upload Seguro de Logotipos (Plataforma e Instituições) — CONFIRMADO**:
+  - **Backend**: `POST /api/v1/admin/uploads/logo` (≤ 2 MB, validação por magic bytes PNG/JPG/WebP/GIF, nome aleatório seguro, auditoria) + `GET /api/v1/admin/uploads/logos/<filename>` (`nosniff`, cache imutável, regex estrita) com volume persistente `duogooses_uploads:/app/uploads` em `docker-compose.yml` e `docker-compose.dokploy.yml`.
+  - **Frontend**: `apiFetch` com suporte nativo a `FormData`, componente mobile-first `LogoUploader.tsx` (upload por toque/drag-and-drop, prévia, remover e opção recolhível de URL externa) integrado em `AdminPlatformSettingsView.tsx` e `AdminOrganizationsView.tsx` (criação, edição e exibição real do logotipo nos cards/cabeçalho).
+  - **Qualidade verificada**: Backend `ruff` limpo + `pytest` **`30/30`** (`duogooses_test`); Frontend `tsc --noEmit`, `eslint` (0 erros), Vitest **`32/32`** e build PWA no Docker.
 
 - **Integração Resend (E-mails Transacionais) — CONFIRMADO**:
   - **Backend (`backend/app/core/email.py` + `backend/app/modules/admin/routes.py` + `backend/app/modules/auth/routes.py`)**:

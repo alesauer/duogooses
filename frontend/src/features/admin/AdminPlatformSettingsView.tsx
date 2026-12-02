@@ -19,6 +19,7 @@ import type { AdminPlatformSettingsResponse } from '@/api/types';
 import { Button } from '@/components/ui/Button';
 import { Badge, Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
+import { LogoUploader } from '@/components/ui/LogoUploader';
 
 export function AdminPlatformSettingsView() {
   const navigate = useNavigate();
@@ -133,17 +134,6 @@ export function AdminPlatformSettingsView() {
             </label>
             <label className="block space-y-1">
               <span className="text-xs font-extrabold uppercase text-slate-600">
-                URL do logotipo
-              </span>
-              <Input
-                type="url"
-                value={logoUrl}
-                onChange={(e) => setLogoUrl(e.target.value)}
-                placeholder="https://..."
-              />
-            </label>
-            <label className="block space-y-1">
-              <span className="text-xs font-extrabold uppercase text-slate-600">
                 Informações institucionais
               </span>
               <Input
@@ -153,6 +143,11 @@ export function AdminPlatformSettingsView() {
               />
             </label>
           </div>
+          <LogoUploader
+            label="Logotipo da plataforma"
+            value={logoUrl}
+            onChange={setLogoUrl}
+          />
         </Card>
 
         {/* Segurança — Disponível */}

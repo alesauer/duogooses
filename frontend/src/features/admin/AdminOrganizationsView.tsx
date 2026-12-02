@@ -21,6 +21,7 @@ import type { AdminOrganizationDetail, AdminOrganizationRow } from '@/api/types'
 import { Button } from '@/components/ui/Button';
 import { Badge, Card } from '@/components/ui/Card';
 import { Input } from '@/components/ui/Input';
+import { LogoUploader } from '@/components/ui/LogoUploader';
 import { isPlatformAdmin, useAuthStore } from '@/stores/authStore';
 
 const ORG_STATUS: Record<string, { label: string; tone: 'brand' | 'gold' | 'neutral' }> = {
@@ -304,7 +305,14 @@ export function AdminOrganizationsView() {
             >
               <ArrowLeft className="h-4 w-4" /> Voltar para Instituições
             </Button>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {org?.logo_url && (
+                <img
+                  src={org.logo_url}
+                  alt={`Logotipo de ${org.name}`}
+                  className="h-10 w-10 rounded-xl border border-slate-200 bg-white object-contain p-1"
+                />
+              )}
               <h2 className="text-xl font-black text-slate-900">
                 {org?.name || 'Carregando instituição...'}
               </h2>
@@ -632,18 +640,12 @@ export function AdminOrganizationsView() {
                         onChange={(e) => setEditForm({ ...editForm, slug: e.target.value })}
                       />
                     </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-extrabold uppercase text-slate-600">
-                        URL do logotipo
-                      </span>
-                      <Input
-                        type="url"
-                        value={editForm.logo_url}
-                        onChange={(e) => setEditForm({ ...editForm, logo_url: e.target.value })}
-                        placeholder="https://..."
-                      />
-                    </label>
                   </div>
+                  <LogoUploader
+                    label="Logotipo da instituição"
+                    value={editForm.logo_url}
+                    onChange={(nextUrl) => setEditForm({ ...editForm, logo_url: nextUrl })}
+                  />
                   <label className="block space-y-1">
                     <span className="text-xs font-extrabold uppercase text-slate-600">
                       Descrição
@@ -794,11 +796,21 @@ export function AdminOrganizationsView() {
                   className="flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center"
                 >
                   <div className="flex min-w-0 items-center gap-3.5">
-                    <div
-                      className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl text-sm font-black text-white ${AVATAR_COLORS[idx % AVATAR_COLORS.length]}`}
-                    >
-                      {orgInitials(org.name)}
-                    </div>
+                    {org.logo_url ? (
+                      <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-slate-200 bg-white p-1">
+                        <img
+                          src={org.logo_url}
+                          alt={`Logotipo de ${org.name}`}
+                          className="h-full w-full object-contain"
+                        />
+                      </div>
+                    ) : (
+                      <div
+                        className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl text-sm font-black text-white ${AVATAR_COLORS[idx % AVATAR_COLORS.length]}`}
+                      >
+                        {orgInitials(org.name)}
+                      </div>
+                    )}
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="truncate text-sm font-black text-slate-900">{org.name}</p>
@@ -934,6 +946,11 @@ export function AdminOrganizationsView() {
                   />
                 </label>
               </div>
+              <LogoUploader
+                label="Logotipo da instituição"
+                value={form.logo_url}
+                onChange={(nextUrl) => setForm({ ...form, logo_url: nextUrl })}
+              />
               <label className="block space-y-1">
                 <span className="text-xs font-extrabold uppercase text-slate-600">Descrição</span>
                 <Input

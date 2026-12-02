@@ -79,6 +79,14 @@ class Config:
     RESEND_FROM_NAME: str = os.getenv("RESEND_FROM_NAME", "DuoGooses")
     RESEND_FROM_EMAIL: str = os.getenv("RESEND_FROM_EMAIL", "")
 
+    # Managed local file uploads (logos)
+    UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", "")
+    MAX_LOGO_UPLOAD_BYTES: int = 2 * 1024 * 1024
+
+    # File Uploads (Logos)
+    UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", "")
+    MAX_CONTENT_LENGTH: int = 5 * 1024 * 1024
+
     @classmethod
     def validate_production_settings(cls, config: dict) -> None:
         if config.get("APP_ENV") == "production":

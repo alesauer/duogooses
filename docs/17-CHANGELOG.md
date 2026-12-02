@@ -93,6 +93,11 @@ Mudanças relevantes em ordem cronológica inversa. Não registrar cada alteraç
 - **Frontend**: adicionado bloco mobile-first **Resend — E-mails Transacionais** em `AdminIntegrationsView.tsx` com configuração de chave mascarada, remetente (`From`), Reply-To, URL base, validação de conexão, domínios verificados e envio de e-mail de teste.
 - **Qualidade**: `ruff` limpo, `pytest` 29/29 (`duogooses_test`), `tsc --noEmit`, `eslint` (0 erros), Vitest 31/31 e build PWA.
 
+## [2026-12-01] Upload Seguro de Logotipos (Plataforma e Instituições)
+- **Backend & Infra**: endpoints `POST /api/v1/admin/uploads/logo` (≤ 2 MB, verificação estrita de magic bytes PNG/JPG/WebP/GIF bloqueando SVG/XSS) e `GET /api/v1/admin/uploads/logos/<filename>` (cache imutável + `nosniff`), volume Docker persistente `duogooses_uploads:/app/uploads` em `docker-compose.yml` e `docker-compose.dokploy.yml`.
+- **Frontend**: suporte nativo a `FormData` em `apiFetch`, novo componente mobile-first `LogoUploader.tsx` integrado em **Configurações da plataforma** e **Instituições** (criação/edição), com renderização real do logotipo nos cards e cabeçalho da instituição.
+- **Qualidade**: `ruff` limpo, `pytest` 30/30 (`duogooses_test`), `tsc --noEmit`, `eslint` (0 erros), Vitest 32/32 e build PWA.
+
 ## [2026-12-01] Integração com Resend (E-mails Transacionais) na Central de Integrações
 - **Backend (`backend/app/core/email.py`, `admin/routes.py`, `auth/routes.py`)**: serviço transacional Resend sem novas dependências de produção, chave de API criptografada em repouso via Fernet (`integration_configs`), validação ao vivo (suporte a Full Access + Sending Access), disparo de e-mail de teste e envio automático em convites de usuário, reset administrativo de acesso e recuperação de senha.
 - **Frontend (`AdminIntegrationsView.tsx`)**: novo bloco mobile-first **Resend — E-mails Transacionais** em Administração → Integrações com chave mascarada, remetente, `Reply-To`, URL base, domínios verificados clicáveis, validação ao vivo e formulário de e-mail de teste.

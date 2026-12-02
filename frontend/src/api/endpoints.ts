@@ -702,6 +702,19 @@ export const api = {
         body,
       },
     ),
+  adminUploadLogo: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return apiFetch<{
+      url: string;
+      filename: string;
+      mime_type: string;
+      size_bytes: number;
+    }>('/admin/uploads/logo', {
+      method: 'POST',
+      body: fd,
+    });
+  },
 
   listAuditLogs: (params?: {
     page?: number;

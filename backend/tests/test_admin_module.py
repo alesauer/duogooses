@@ -643,3 +643,93 @@ def test_resend_integration_rbac_encryption_validation_test_email_and_invite_dis
     assert clear_res.status_code == 200
     assert clear_res.get_json()["has_api_key"] is False
     assert clear_res.get_json()["status"] == "not_configured"
+
+
+def test_logo_upload_validation_serving_and_binding_to_org_and_platform(
+    app, client, auth_helpers, tmp_path
+):
+    """Verifies magic-byte logo upload, size limit, public serving and org/platform binding."""
+    import io
+
+    app.config["UPLOAD_DIR"] = str(tmp_path)
+
+    padmin = auth_helpers.register("padmin.logo@uni.edu.br", full_name="Admin Logo")
+    student = auth_helpers.register("aluno.logo@uni.edu.br", full_name="Aluno Logo")
+    auth_helpers.set_global_roles(padmin["user"]["id"], ["platform_admin"])
+
+    hp = auth_helpers.auth_headers(padmin["access_token"])
+    hs = auth_helpers.auth_headers(student["access_token"])
+
+    valid_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+    # RBAC: student blocked
+    assert (
+        client.post(
+            "/api/v1/admin/uploads/logo",
+            headers=hs,
+            data={"file": (io.BytesIO(valid_png), "logo.png")},
+            content_type="multipart/form-data",
+        ).status_code
+        == 403
+    )
+
+    # Reject disguised SVG/XSS payload even with .png filename
+    svg_payload = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>"
+    bad_fmt = client.post(
+        "/api/v1/admin/uploads/logo",
+        headers=hp,
+        data={"file": (io.BytesIO(svg_payload), "evil.png")},
+        content_type="multipart/form-data",
+    )
+    assert bad_fmt.status_code == 422
+    assert bad_fmt.get_json()["code"] == "INVALID_IMAGE_FORMAT"
+
+    # Reject oversized file (> 2 MB)
+    too_big = b"\x89PNG\r\n\x1a\n" + b"\x00" * (2 * 1024 * 1024 + 10)
+    big_res = client.post(
+        "/api/v1/admin/uploads/logo",
+        headers=hp,
+        data={"file": (io.BytesIO(too_big), "huge.png")},
+        content_type="multipart/form-data",
+    )
+    assert big_res.status_code == 422
+    assert big_res.get_json()["code"] == "FILE_TOO_LARGE"
+
+    # Valid PNG upload succeeds and is served safely without auth
+    up = client.post(
+        "/api/v1/admin/uploads/logo",
+        headers=hp,
+        data={"file": (io.BytesIO(valid_png), "brand.png")},
+        content_type="multipart/form-data",
+    )
+    assert up.status_code == 201
+    up_body = up.get_json()
+    logo_url = up_body["url"]
+    assert logo_url.startswith("/api/v1/admin/uploads/logos/logo_")
+    assert logo_url.endswith(".png")
+
+    served = client.get(logo_url)
+    assert served.status_code == 200
+    assert served.mimetype == "image/png"
+    assert served.headers.get("X-Content-Type-Options") == "nosniff"
+    assert served.data == valid_png
+
+    # Invalid filename / traversal rejected with 404
+    assert client.get("/api/v1/admin/uploads/logos/not_a_valid_file.png").status_code == 404
+
+    # Uploaded logo URL accepted on Platform Settings AND Organization creation
+    ps = client.put(
+        "/api/v1/admin/platform-settings",
+        headers=hp,
+        json={"logo_url": logo_url},
+    )
+    assert ps.status_code == 200
+    assert ps.get_json()["general"]["logo_url"] == logo_url
+
+    org = client.post(
+        "/api/v1/admin/organizations",
+        headers=hp,
+        json={"name": "Universidade Com Logo", "logo_url": logo_url},
+    )
+    assert org.status_code == 201
+    assert org.get_json()["logo_url"] == logo_url

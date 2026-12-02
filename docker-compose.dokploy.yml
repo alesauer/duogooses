@@ -75,7 +75,10 @@ services:
       AI_API_KEY: ${AI_API_KEY:-}
       AI_BASE_URL: ${AI_BASE_URL:-}
       AI_MODEL: ${AI_MODEL:-}
+      UPLOAD_DIR: /app/uploads
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - duogooses_uploads:/app/uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -149,6 +152,7 @@ services:
 volumes:
   duogooses_pgdata:
   duogooses_redisdata:
+  duogooses_uploads:
 
 networks:
   internal:

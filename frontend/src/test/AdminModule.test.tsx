@@ -18,7 +18,9 @@ const mockAdminGetIntegrations = vi.fn();
 const mockAdminUpdateResendIntegration = vi.fn();
 const mockAdminValidateResendIntegration = vi.fn();
 const mockAdminSendResendTestEmail = vi.fn();
+const mockAdminUploadLogo = vi.fn();
 const mockAdminGetPlatformSettings = vi.fn();
+const mockAdminUpdatePlatformSettings = vi.fn();
 const mockListAuditLogs = vi.fn();
 const mockBuilderGetCatalog = vi.fn();
 
@@ -35,7 +37,9 @@ vi.mock('@/api/endpoints', () => ({
     adminUpdateResendIntegration: (b: unknown) => mockAdminUpdateResendIntegration(b),
     adminValidateResendIntegration: (b?: unknown) => mockAdminValidateResendIntegration(b),
     adminSendResendTestEmail: (b: unknown) => mockAdminSendResendTestEmail(b),
+    adminUploadLogo: (f: File) => mockAdminUploadLogo(f),
     adminGetPlatformSettings: () => mockAdminGetPlatformSettings(),
+    adminUpdatePlatformSettings: (b: unknown) => mockAdminUpdatePlatformSettings(b),
     listAuditLogs: (p?: unknown) => mockListAuditLogs(p),
     builderGetCatalog: () => mockBuilderGetCatalog(),
     getAISettings: vi.fn().mockResolvedValue({ active_provider: 'local', active_model: '', providers: [], updated_at: null }),
@@ -413,6 +417,63 @@ describe('SaaS Administration Evolution (Dashboard, Users, Orgs, Gamification, I
     await waitFor(() => {
       expect(mockAdminSendResendTestEmail).toHaveBeenCalledWith(
         expect.objectContaining({ to_email: 'admin@duogooses.edu.br' }),
+      );
+    });
+  });
+
+  it('uploads a logo file via LogoUploader and saves it in Platform Settings', async () => {
+    const user = userEvent.setup();
+    const baseSettings = {
+      general: {
+        platform_name: 'DuoGooses',
+        logo_url: '',
+        primary_color: '#58CC02',
+        institutional_info: '',
+      },
+      security: {
+        password_min_length: 8,
+        session_max_days: 14,
+        allow_self_registration: true,
+      },
+      ai: { ai_daily_user_limit: 50, ai_feature_routing: {} },
+      learning: {},
+      capabilities: { general: 'available' },
+      updated_at: null,
+    };
+    mockAdminGetPlatformSettings.mockResolvedValue(baseSettings);
+    mockAdminUploadLogo.mockResolvedValue({
+      url: '/api/v1/admin/uploads/logos/logo_0123456789abcdef0123456789abcdef.png',
+      filename: 'logo_0123456789abcdef0123456789abcdef.png',
+      mime_type: 'image/png',
+      size_bytes: 128,
+    });
+    mockAdminUpdatePlatformSettings.mockResolvedValue({
+      ...baseSettings,
+      general: {
+        ...baseSettings.general,
+        logo_url: '/api/v1/admin/uploads/logos/logo_0123456789abcdef0123456789abcdef.png',
+      },
+    });
+
+    renderAdmin('/admin/settings');
+    const fileInput = (await screen.findAllByLabelText(/Selecionar arquivo de Logotipo da plataforma/i))[0];
+    const pngFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'marca.png', {
+      type: 'image/png',
+    });
+    await user.upload(fileInput, pngFile);
+
+    await waitFor(() => {
+      expect(mockAdminUploadLogo).toHaveBeenCalledWith(pngFile);
+    });
+
+    const saveBtn = screen.getAllByRole('button', { name: /Salvar configurações globais/i })[0];
+    await user.click(saveBtn);
+
+    await waitFor(() => {
+      expect(mockAdminUpdatePlatformSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          logo_url: '/api/v1/admin/uploads/logos/logo_0123456789abcdef0123456789abcdef.png',
+        }),
       );
     });
   });
