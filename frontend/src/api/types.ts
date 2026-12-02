@@ -526,6 +526,9 @@ export interface AdminOrganizationDetail {
     courses_count: number;
     subjects_count: number;
     published_subjects_count: number;
+    classes_count?: number;
+    enrollments_count?: number;
+    trails_count?: number;
   };
   users: Array<{
     user_id: string;

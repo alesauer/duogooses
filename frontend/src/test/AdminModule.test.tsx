@@ -12,6 +12,7 @@ const mockAdminListUsers = vi.fn();
 const mockAdminCreateUser = vi.fn();
 const mockAdminListOrganizations = vi.fn();
 const mockAdminGetOrganizationDetail = vi.fn();
+const mockAdminDeleteOrganization = vi.fn();
 const mockAdminGetGamification = vi.fn();
 const mockAdminUpdateGamificationSettings = vi.fn();
 const mockAdminGetIntegrations = vi.fn();
@@ -31,6 +32,7 @@ vi.mock('@/api/endpoints', () => ({
     adminCreateUser: (b: unknown) => mockAdminCreateUser(b),
     adminListOrganizations: (p?: unknown) => mockAdminListOrganizations(p),
     adminGetOrganizationDetail: (id: string) => mockAdminGetOrganizationDetail(id),
+    adminDeleteOrganization: (id: string, b?: unknown) => mockAdminDeleteOrganization(id, b),
     adminGetGamification: () => mockAdminGetGamification(),
     adminUpdateGamificationSettings: (b: unknown) => mockAdminUpdateGamificationSettings(b),
     adminGetIntegrations: () => mockAdminGetIntegrations(),
@@ -473,6 +475,79 @@ describe('SaaS Administration Evolution (Dashboard, Users, Orgs, Gamification, I
       expect(mockAdminUpdatePlatformSettings).toHaveBeenCalledWith(
         expect.objectContaining({
           logo_url: '/api/v1/admin/uploads/logos/logo_0123456789abcdef0123456789abcdef.png',
+        }),
+      );
+    });
+  });
+
+  it('opens Delete Institution modal showing impact summary and deletes with slug confirmation', async () => {
+    const user = userEvent.setup();
+    mockAdminGetOrganizationDetail.mockResolvedValue({
+      organization: {
+        id: 'org-1',
+        name: 'Faculdade Exemplo',
+        trade_name: 'FacEx',
+        identifier: 'FAC-01',
+        cnpj: '',
+        slug: 'fac-ex',
+        description: '',
+        logo_url: '',
+        contact_email: '',
+        contact_phone: '',
+        timezone: 'America/Sao_Paulo',
+        status: 'active',
+        is_active: true,
+        settings: {},
+        created_at: '2026-11-30T10:00:00Z',
+        updated_at: '2026-11-30T10:00:00Z',
+      },
+      summary: {
+        total_users: 2,
+        admins_count: 1,
+        teachers_count: 0,
+        students_count: 1,
+        pending_invites_count: 0,
+        courses_count: 1,
+        subjects_count: 1,
+        published_subjects_count: 1,
+        classes_count: 0,
+        enrollments_count: 0,
+        trails_count: 0,
+      },
+      users: [],
+      admins: [],
+      pending_invites: [],
+      courses: [],
+      audit_logs: [],
+    });
+    mockAdminDeleteOrganization.mockResolvedValue({
+      message: "Instituição 'Faculdade Exemplo' excluída com sucesso.",
+      deleted_organization_id: 'org-1',
+      content_action: 'unlink',
+      unlinked_members_count: 2,
+      affected_courses_count: 1,
+      affected_subjects_count: 1,
+    });
+
+    renderAdmin('/admin/organizations');
+    const manageBtn = (await screen.findAllByRole('button', { name: /^Gerenciar$/i }))[0];
+    await user.click(manageBtn);
+
+    const deleteTrigger = (await screen.findAllByRole('button', { name: /^Excluir$/i }))[0];
+    await user.click(deleteTrigger);
+
+    const confirmInput = (await screen.findAllByPlaceholderText('fac-ex'))[0];
+    await user.type(confirmInput, 'fac-ex');
+
+    const submitDelete = screen.getAllByRole('button', { name: /Excluir definitivamente/i })[0];
+    await user.click(submitDelete);
+
+    await waitFor(() => {
+      expect(mockAdminDeleteOrganization).toHaveBeenCalledWith(
+        'org-1',
+        expect.objectContaining({
+          content_action: 'unlink',
+          confirm_name: 'fac-ex',
         }),
       );
     });

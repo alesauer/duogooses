@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   Archive,
   ArrowLeft,
   Building2,
@@ -100,6 +101,13 @@ export function AdminOrganizationsView() {
   // Member link form (inside detailTab === 'users')
   const [memberEmail, setMemberEmail] = useState('');
   const [memberRole, setMemberRole] = useState<'student' | 'teacher' | 'org_admin'>('student');
+
+  // Delete institution modal state
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteContentAction, setDeleteContentAction] = useState<'unlink' | 'delete_all'>('unlink');
+  const [deleteTargetOrgId, setDeleteTargetOrgId] = useState('');
+  const [deleteConfirmName, setDeleteConfirmName] = useState('');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const { data: listData, isLoading } = useQuery({
     queryKey: ['admin', 'organizations', { page, search, statusFilter }],
@@ -260,6 +268,45 @@ export function AdminOrganizationsView() {
     }
   };
 
+  const handleDeleteOrganization = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detail) return;
+    const orgObj = detail.organization;
+    const s = detail.summary;
+    const hasDeps =
+      s.total_users > 0 ||
+      s.courses_count > 0 ||
+      s.subjects_count > 0 ||
+      (s.classes_count ?? 0) > 0 ||
+      (s.trails_count ?? 0) > 0;
+
+    setBusy(true);
+    setDeleteError(null);
+    try {
+      const res = await api.adminDeleteOrganization(
+        orgObj.id,
+        hasDeps
+          ? {
+              content_action: deleteContentAction,
+              target_organization_id:
+                deleteContentAction === 'unlink' && deleteTargetOrgId ? deleteTargetOrgId : null,
+              confirm_name: deleteConfirmName.trim(),
+            }
+          : {},
+      );
+      setDeleteOpen(false);
+      setSelectedOrgId(null);
+      setFeedback({ kind: 'ok', text: res.message });
+      invalidate();
+      void queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+      void queryClient.invalidateQueries({ queryKey: ['builder'] });
+    } catch (err) {
+      setDeleteError(errMsg(err, 'Não foi possível excluir a instituição.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const openDetail = (org: AdminOrganizationRow) => {
     setSelectedOrgId(org.id);
     setDetailTab('overview');
@@ -360,6 +407,23 @@ export function AdminOrganizationsView() {
                   onClick={() => void handleStatusChange(org.id, 'archived')}
                 >
                   <Archive className="h-4 w-4" /> Arquivar
+                </Button>
+              )}
+              {canCreate && (
+                <Button
+                  type="button"
+                  variant="coral"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => {
+                    setDeleteContentAction('unlink');
+                    setDeleteTargetOrgId('');
+                    setDeleteConfirmName('');
+                    setDeleteError(null);
+                    setDeleteOpen(true);
+                  }}
+                >
+                  <Trash2 className="h-4 w-4" /> Excluir
                 </Button>
               )}
             </div>
@@ -710,6 +774,202 @@ export function AdminOrganizationsView() {
             )}
           </>
         )}
+
+        {/* Delete Institution Confirmation Modal */}
+        {deleteOpen && detail && org && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-org-title"
+            className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/50 p-2 sm:items-center sm:p-4"
+          >
+            {(() => {
+              const s = detail.summary;
+              const hasContent =
+                s.courses_count > 0 || s.subjects_count > 0 || (s.trails_count ?? 0) > 0;
+              const hasDeps =
+                hasContent || s.total_users > 0 || (s.classes_count ?? 0) > 0;
+              const otherOrgs = orgs.filter((o) => o.id !== org.id);
+              const confirmMatches =
+                !hasDeps ||
+                deleteConfirmName.trim().toLowerCase() === org.name.trim().toLowerCase() ||
+                deleteConfirmName.trim().toLowerCase() === org.slug.trim().toLowerCase();
+
+              return (
+                <div className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-3xl border-2 border-rose-200 bg-white p-5 shadow-2xl">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                    <h3
+                      id="delete-org-title"
+                      className="flex items-center gap-2 text-lg font-black text-rose-700"
+                    >
+                      <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+                      Excluir instituição
+                    </h3>
+                    <button
+                      type="button"
+                      aria-label="Fechar modal de exclusão"
+                      onClick={() => setDeleteOpen(false)}
+                      className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleDeleteOrganization} className="mt-4 space-y-4">
+                    <p className="text-xs font-semibold text-slate-700">
+                      Você está prestes a excluir permanentemente{' '}
+                      <strong className="font-black text-slate-900">{org.name}</strong> (
+                      <code className="font-mono">{org.slug}</code>).
+                    </p>
+
+                    {/* Real Dependency Impact Summary */}
+                    <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+                      <p className="font-black uppercase text-slate-600">
+                        Impacto nos vínculos associados
+                      </p>
+                      <ul className="space-y-1 font-semibold text-slate-700">
+                        <li>
+                          • <strong>{s.total_users} conta(s) vinculada(s)</strong>: as contas de
+                          usuários, XP e conquistas <strong>NÃO serão excluídos</strong> — apenas o
+                          vínculo com esta instituição será removido.
+                        </li>
+                        <li>
+                          • <strong>{s.courses_count} curso(s)</strong>,{' '}
+                          <strong>{s.subjects_count} disciplina(s)</strong> e{' '}
+                          <strong>{s.trails_count ?? 0} trilha(s)</strong> vinculados.
+                        </li>
+                        <li>
+                          • <strong>{s.classes_count ?? 0} turma(s)</strong> e{' '}
+                          <strong>{s.pending_invites_count} convite(s) pendente(s)</strong> serão
+                          encerrados. Logs de auditoria são preservados.
+                        </li>
+                      </ul>
+                    </div>
+
+                    {/* Course / Content Action Selector */}
+                    {hasContent && (
+                      <div className="space-y-2.5">
+                        <p className="text-xs font-extrabold uppercase text-slate-600">
+                          O que fazer com os cursos e disciplinas vinculados?
+                        </p>
+
+                        <label
+                          className={`flex cursor-pointer items-start gap-2.5 rounded-2xl border-2 p-3 text-xs ${
+                            deleteContentAction === 'unlink'
+                              ? 'border-[#58CC02] bg-[#58CC02]/10'
+                              : 'border-slate-200 bg-white'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="org_delete_content_action"
+                            checked={deleteContentAction === 'unlink'}
+                            onChange={() => setDeleteContentAction('unlink')}
+                            className="mt-0.5 accent-[#58CC02]"
+                          />
+                          <div className="space-y-1.5">
+                            <p className="font-black text-slate-900">
+                              Preservar cursos e disciplinas (Recomendado)
+                            </p>
+                            <p className="font-semibold text-slate-600">
+                              Mantém todos os cursos, disciplinas, lições e histórico de estudo,
+                              movendo-os para o Catálogo Global ou para outra instituição.
+                            </p>
+                            {deleteContentAction === 'unlink' && (
+                              <select
+                                aria-label="Destino dos cursos preservados"
+                                value={deleteTargetOrgId}
+                                onChange={(e) => setDeleteTargetOrgId(e.target.value)}
+                                className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 bg-white px-2.5 text-xs font-bold text-slate-800"
+                              >
+                                <option value="">Mover para Catálogo Global (sem instituição)</option>
+                                {otherOrgs.map((o) => (
+                                  <option key={o.id} value={o.id}>
+                                    Transferir para: {o.name}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
+                        </label>
+
+                        <label
+                          className={`flex cursor-pointer items-start gap-2.5 rounded-2xl border-2 p-3 text-xs ${
+                            deleteContentAction === 'delete_all'
+                              ? 'border-rose-400 bg-rose-50'
+                              : 'border-slate-200 bg-white'
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="org_delete_content_action"
+                            checked={deleteContentAction === 'delete_all'}
+                            onChange={() => setDeleteContentAction('delete_all')}
+                            className="mt-0.5 accent-rose-600"
+                          />
+                          <div className="space-y-0.5">
+                            <p className="font-black text-rose-800">
+                              Excluir também cursos, disciplinas e lições (Irreversível)
+                            </p>
+                            <p className="font-semibold text-rose-700">
+                              Apaga permanentemente todos os cursos, disciplinas, módulos, lições e
+                              progresso pedagógico pertencentes a esta instituição.
+                            </p>
+                          </div>
+                        </label>
+                      </div>
+                    )}
+
+                    {/* Reinforced Name Confirmation */}
+                    {hasDeps && (
+                      <label className="block space-y-1">
+                        <span className="text-xs font-extrabold uppercase text-slate-600">
+                          Digite <span className="text-rose-700">{org.slug}</span> ou{' '}
+                          <span className="text-rose-700">{org.name}</span> para confirmar *
+                        </span>
+                        <Input
+                          value={deleteConfirmName}
+                          onChange={(e) => setDeleteConfirmName(e.target.value)}
+                          placeholder={org.slug}
+                          required
+                        />
+                      </label>
+                    )}
+
+                    {deleteError && (
+                      <p
+                        role="alert"
+                        className="rounded-2xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-extrabold text-rose-800"
+                      >
+                        {deleteError}
+                      </p>
+                    )}
+
+                    <div className="flex flex-col-reverse gap-2 border-t border-slate-100 pt-3 sm:flex-row sm:justify-end">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setDeleteOpen(false)}
+                      >
+                        Cancelar
+                      </Button>
+                      <Button
+                        type="submit"
+                        variant="coral"
+                        size="sm"
+                        disabled={busy || !confirmMatches}
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        {busy ? 'Excluindo...' : 'Excluir definitivamente'}
+                      </Button>
+                    </div>
+                  </form>
+                </div>
+              );
+            })()}
+          </div>
+        )}
       </div>
     );
   }
@@ -745,6 +1005,18 @@ export function AdminOrganizationsView() {
       </div>
 
       {/* Search & Status filter */}
+      {feedback && (
+        <div
+          role="status"
+          className={`rounded-2xl border-2 px-4 py-2.5 text-xs font-extrabold ${
+            feedback.kind === 'ok'
+              ? 'border-[#58CC02] bg-[#58CC02]/15 text-[#2E7200]'
+              : 'border-rose-300 bg-rose-50 text-rose-800'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
       <Card className="grid grid-cols-1 gap-2.5 p-4 sm:grid-cols-[minmax(0,1fr)_180px]">
         <div className="relative">
           <Search

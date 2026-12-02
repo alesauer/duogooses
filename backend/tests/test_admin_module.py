@@ -733,3 +733,174 @@ def test_logo_upload_validation_serving_and_binding_to_org_and_platform(
     )
     assert org.status_code == 201
     assert org.get_json()["logo_url"] == logo_url
+
+
+def test_delete_organization_empty_unlink_transfer_and_cascade_preserves_user_accounts(
+    client, auth_helpers
+):
+    """Verifies DELETE /admin/organizations/<id> in all modes:
+    empty delete, 409 dependency guard, unlink/transfer courses, and delete_all cascade
+    with runtime lesson sessions/attempts — while ALWAYS preserving user accounts & audit logs."""
+    padmin = auth_helpers.register("padmin.delorg@uni.edu.br", full_name="Admin DelOrg")
+    org_admin = auth_helpers.register("gestor.delorg@uni.edu.br", full_name="Gestor DelOrg")
+    student = auth_helpers.register("aluno.delorg@uni.edu.br", full_name="Aluno DelOrg")
+    auth_helpers.set_global_roles(padmin["user"]["id"], ["platform_admin"])
+    auth_helpers.set_global_roles(org_admin["user"]["id"], ["org_admin"])
+
+    hp = auth_helpers.auth_headers(padmin["access_token"])
+    hoa = auth_helpers.auth_headers(org_admin["access_token"])
+    hs = auth_helpers.auth_headers(student["access_token"])
+
+    # 1. Empty org deletes cleanly directly; org_admin is forbidden (403)
+    empty_org = client.post(
+        "/api/v1/admin/organizations",
+        headers=hp,
+        json={"name": "Instituicao Vazia Del"},
+    ).get_json()
+    assert (
+        client.delete(f"/api/v1/admin/organizations/{empty_org['id']}", headers=hoa).status_code
+        == 403
+    )
+    assert (
+        client.delete(f"/api/v1/admin/organizations/{empty_org['id']}", headers=hp).status_code
+        == 200
+    )
+
+    # 2. Create Org A & Org B; link student + course + subject + published lesson + attempt in Org A
+    org_a = client.post(
+        "/api/v1/admin/organizations",
+        headers=hp,
+        json={"name": "Faculdade Origem", "slug": "fac-origem"},
+    ).get_json()
+    org_b = client.post(
+        "/api/v1/admin/organizations",
+        headers=hp,
+        json={"name": "Faculdade Destino", "slug": "fac-destino"},
+    ).get_json()
+
+    assert (
+        client.post(
+            f"/api/v1/organizations/{org_a['id']}/members",
+            headers=hp,
+            json={"email": "aluno.delorg@uni.edu.br", "role": "student"},
+        ).status_code
+        == 201
+    )
+    dp = client.post(
+        "/api/v1/builder/degree-programs",
+        headers=hp,
+        json={
+            "organization_id": org_a["id"],
+            "code": "DEL-C1",
+            "title": "Curso Preservado",
+            "status": "published",
+        },
+    ).get_json()
+    subj = client.post(
+        "/api/v1/builder/subjects",
+        headers=hp,
+        json={
+            "organization_id": org_a["id"],
+            "degree_program_id": dp["id"],
+            "code": "DEL-S1",
+            "title": "Disciplina Preservada",
+        },
+    ).get_json()
+    mod = client.post(
+        f"/api/v1/builder/subjects/{subj['id']}/modules",
+        headers=hp,
+        json={"title": "Mod Del"},
+    ).get_json()
+    lesson = client.post(
+        f"/api/v1/builder/modules/{mod['id']}/lessons",
+        headers=hp,
+        json={"title": "Licao Del"},
+    ).get_json()
+    assert (
+        client.post(
+            f"/api/v1/builder/lessons/{lesson['id']}/activities",
+            headers=hp,
+            json={
+                "activity_type": "true_false",
+                "difficulty": "easy",
+                "prompt": "Avalie:",
+                "content_payload": {"statement": "2+2=4"},
+                "answer_key": {"correct": True},
+            },
+        ).status_code
+        == 201
+    )
+    assert (
+        client.post(f"/api/v1/content/lesson/{lesson['id']}/publish", headers=hp).status_code == 200
+    )
+    assert (
+        client.post(f"/api/v1/content/subject/{subj['id']}/publish", headers=hp).status_code == 200
+    )
+
+    # Student starts session & submits attempt so runtime FK refs exist!
+    sess = client.post(
+        "/api/v1/lesson-sessions", headers=hs, json={"lesson_id": lesson["id"]}
+    ).get_json()
+    av_id = sess["lesson"]["activities"][0]["activity_version_id"]
+    assert (
+        client.post(
+            "/api/v1/attempts",
+            headers=hs,
+            json={
+                "activity_version_id": av_id,
+                "lesson_session_id": sess["session"]["id"],
+                "submitted_answer": {"value": True},
+                "client_event_id": "delorg-att-1",
+            },
+        ).status_code
+        == 200
+    )
+
+    # Guard 1: DELETE without content_action returns 409 ORG_HAS_DEPENDENCIES
+    guard409 = client.delete(f"/api/v1/admin/organizations/{org_a['id']}", headers=hp)
+    assert guard409.status_code == 409
+    assert guard409.get_json()["code"] == "ORG_HAS_DEPENDENCIES"
+    assert guard409.get_json()["details"]["courses_count"] == 1
+    assert guard409.get_json()["details"]["members_count"] == 1
+
+    # Guard 2: Wrong confirm_name returns 422 CONFIRMATION_REQUIRED
+    guard422 = client.delete(
+        f"/api/v1/admin/organizations/{org_a['id']}",
+        headers=hp,
+        json={"content_action": "unlink", "confirm_name": "nome-errado"},
+    )
+    assert guard422.status_code == 422
+
+    # 3. Delete Org A preserving & transferring courses to Org B
+    del_unlink = client.delete(
+        f"/api/v1/admin/organizations/{org_a['id']}",
+        headers=hp,
+        json={
+            "content_action": "unlink",
+            "target_organization_id": org_b["id"],
+            "confirm_name": "fac-origem",
+        },
+    )
+    assert del_unlink.status_code == 200
+    assert client.get(f"/api/v1/admin/organizations/{org_a['id']}", headers=hp).status_code == 404
+
+    # Course & Subject are preserved inside Org B!
+    org_b_det = client.get(f"/api/v1/admin/organizations/{org_b['id']}", headers=hp).get_json()
+    assert org_b_det["summary"]["courses_count"] == 1
+    assert org_b_det["summary"]["subjects_count"] == 1
+
+    # Student account is STILL active and cleanly unlinked from Org A!
+    me_after = client.get("/api/v1/users/me", headers=hs)
+    assert me_after.status_code == 200
+    assert me_after.get_json()["organizations"] == []
+
+    # 4. Delete Org B with content_action='delete_all' (even with existing attempts/sessions!)
+    del_all = client.delete(
+        f"/api/v1/admin/organizations/{org_b['id']}",
+        headers=hp,
+        json={"content_action": "delete_all", "confirm_name": "Faculdade Destino"},
+    )
+    assert del_all.status_code == 200
+    assert client.get(f"/api/v1/admin/organizations/{org_b['id']}", headers=hp).status_code == 404
+    # Student account STILL intact after cascade delete of Org B!
+    assert client.get("/api/v1/users/me", headers=hs).status_code == 200

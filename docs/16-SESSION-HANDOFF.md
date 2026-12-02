@@ -1,8 +1,14 @@
 # Session Handoff
 
-Data: 2026-12-01 (Auditoria Completa e Blindagem do Motor de Gamificação)
+Data: 2026-12-02 (Exclusão Segura de Instituições com Diagnóstico de Vínculos)
 
 ## Estado Atual (CONFIRMADO)
+
+- **Exclusão Segura de Instituições (`DELETE /api/v1/admin/organizations/<id>`) — CONFIRMADO**:
+  - **Regra de integridade**: contas de usuários (`users`) e auditoria (`audit_logs`) **nunca são excluídas**; apenas `organization_memberships` desta instituição são removidos, convites pendentes revogados e turmas/matrículas encerradas.
+  - **Cursos/disciplinas/trilhas**: quando houver vínculos, o endpoint exige confirmação por nome/slug (`409`/`422`) e oferece 2 modos explícitos: `content_action="unlink"` (preserva conteúdo movendo para outra `target_organization_id` ou Catálogo Global) ou `content_action="delete_all"` (exclusão em cascata segura com `purge_lessons_runtime_refs` + `MasteryRecord`).
+  - **Frontend (`AdminOrganizationsView.tsx`)**: botão **Excluir** (exclusivo de `platform_admin`) + modal mobile-first com impacto detalhado, seletor de destino de cursos e confirmação digitada.
+  - **Qualidade verificada**: Backend `ruff` limpo + `pytest` **`32/32`** (`duogooses_test`); Frontend `tsc --noEmit`, `eslint` (0 erros), Vitest **`33/33`** e build PWA no Docker.
 
 - **Auditoria & Correção Completa da Gamificação — CONFIRMADO**:
   - Conectadas integralmente ao motor (`backend/app/modules/gamification/service.py` + `routes.py` + `learning/service.py` + `admin/routes.py`) todas as regras configuradas no Admin: **limite diário de XP (`xp_daily_cap`)**, **bônus por sequência (`xp_streak_bonus`)**, **XP mínimo diário para contar streak (`streak_min_xp_per_day`)**, **freezes padrão (`streak_default_freezes`)**, **conquistas ativas/inativas e ordenação (`is_active`/`display_order`)**, **contagem real de `perfect_lessons` com meta > 1**, **cálculo em tempo real de streak quebrado**, **validação de níveis (sem duplicados e nível inicial em 0 XP)** e **inicialização segura do catálogo antes de criar conquista customizada**.

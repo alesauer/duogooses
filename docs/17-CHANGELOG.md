@@ -103,6 +103,11 @@ Mudanças relevantes em ordem cronológica inversa. Não registrar cada alteraç
 - **Frontend**: invalidação do cache `['achievements']` ao concluir lição (`LessonRunnerPage.tsx`), rótulos em português no `AdminGamificationView.tsx` e pluralização de proteções no `StreakWidget`.
 - **Qualidade**: `ruff` limpo, `pytest` 31/31 (`duogooses_test`), `tsc --noEmit`, `eslint` (0 erros), Vitest 32/32 e build PWA.
 
+## [2026-12-02] Exclusão Segura de Instituições (Preservando Contas e Controlando Cursos)
+- **Backend (`backend/app/modules/admin/routes.py`)**: adicionado `DELETE /api/v1/admin/organizations/<org_id>` (exclusivo de `platform_admin`) com guarda `409 ORG_HAS_DEPENDENCIES`, confirmação por nome/slug (`422`), revogação de convites pendentes, preservação integral de contas (`users`) e auditoria (`audit_logs`), modo `content_action="unlink"` (mover cursos/disciplinas/trilhas para Catálogo Global ou `target_organization_id`) e modo `content_action="delete_all"` (limpeza segura via `purge_lessons_runtime_refs` + `MasteryRecord`).
+- **Frontend (`AdminOrganizationsView.tsx`)**: botão **Excluir** + modal mobile-first exibindo impacto exato em contas, cursos, disciplinas, trilhas e turmas, seletor de preservação/transferência vs. exclusão em cascata e confirmação digitada.
+- **Qualidade**: `ruff` limpo, `pytest` 32/32 (`duogooses_test`), `tsc --noEmit`, `eslint` (0 erros), Vitest 33/33 e build PWA.
+
 ## [2026-12-01] Integração com Resend (E-mails Transacionais) na Central de Integrações
 - **Backend (`backend/app/core/email.py`, `admin/routes.py`, `auth/routes.py`)**: serviço transacional Resend sem novas dependências de produção, chave de API criptografada em repouso via Fernet (`integration_configs`), validação ao vivo (suporte a Full Access + Sending Access), disparo de e-mail de teste e envio automático em convites de usuário, reset administrativo de acesso e recuperação de senha.
 - **Frontend (`AdminIntegrationsView.tsx`)**: novo bloco mobile-first **Resend — E-mails Transacionais** em Administração → Integrações com chave mascarada, remetente, `Reply-To`, URL base, domínios verificados clicáveis, validação ao vivo e formulário de e-mail de teste.

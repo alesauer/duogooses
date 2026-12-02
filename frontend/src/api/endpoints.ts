@@ -645,6 +645,25 @@ export const api = {
       method: 'POST',
       body: { status },
     }),
+  adminDeleteOrganization: (
+    orgId: string,
+    body?: {
+      content_action?: 'unlink' | 'delete_all';
+      target_organization_id?: string | null;
+      confirm_name?: string;
+    },
+  ) =>
+    apiFetch<{
+      message: string;
+      deleted_organization_id: string;
+      content_action: string;
+      unlinked_members_count: number;
+      affected_courses_count: number;
+      affected_subjects_count: number;
+    }>(`/admin/organizations/${orgId}`, {
+      method: 'DELETE',
+      body: body ?? {},
+    }),
 
   adminGetGamification: () => apiFetch<AdminGamificationResponse>('/admin/gamification'),
   adminUpdateGamificationSettings: (body: Omit<AdminGamificationSettings, 'version' | 'updated_at'>) =>

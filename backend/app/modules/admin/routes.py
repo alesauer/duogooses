@@ -9,7 +9,7 @@ from typing import Any, Literal
 from flask import current_app, jsonify, request, send_from_directory
 from flask_smorest import Blueprint
 from pydantic import BaseModel, EmailStr, Field, field_validator
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import selectinload
 
 from app.core.crypto import encrypt_secret, mask_api_key
@@ -41,6 +41,7 @@ from app.core.security import (
 )
 from app.core.time import isoformat_utc, safe_zoneinfo, utcnow
 from app.extensions import db, limiter
+from app.modules.adaptive.models import MasteryRecord
 from app.modules.admin.models import (
     CommercialProductMapping,
     IntegrationConfig,
@@ -49,6 +50,8 @@ from app.modules.admin.models import (
 from app.modules.ai_tutor.models import AIProviderSetting
 from app.modules.auth.models import (
     AuditLog,
+    ClassRoom,
+    Enrollment,
     Organization,
     OrganizationMembership,
     PasswordResetToken,
@@ -60,12 +63,15 @@ from app.modules.auth.models import (
 )
 from app.modules.auth.service import DEFAULT_PREFERENCES
 from app.modules.content.models import (
+    Competency,
     DegreeProgram,
     DegreeProgramTeacher,
+    LearningPath,
     Lesson,
     Module,
     Subject,
 )
+from app.modules.content.service import purge_lessons_runtime_refs
 from app.modules.gamification.models import (
     Achievement,
     GamificationSetting,
@@ -1430,6 +1436,22 @@ def admin_get_organization_detail(org_id: str):
     ).all()
     subjects = db.session.scalars(select(Subject).where(Subject.organization_id == oid)).all()
     published_subjects = sum(1 for s in subjects if s.status == "published")
+    classes_count = int(
+        db.session.scalar(select(func.count(ClassRoom.id)).where(ClassRoom.organization_id == oid))
+        or 0
+    )
+    enrollments_count = int(
+        db.session.scalar(
+            select(func.count(Enrollment.id)).where(Enrollment.organization_id == oid)
+        )
+        or 0
+    )
+    trails_count = int(
+        db.session.scalar(
+            select(func.count(LearningPath.id)).where(LearningPath.organization_id == oid)
+        )
+        or 0
+    )
 
     audit_rows = db.session.scalars(
         select(AuditLog)
@@ -1461,6 +1483,9 @@ def admin_get_organization_detail(org_id: str):
                 "courses_count": len(courses),
                 "subjects_count": len(subjects),
                 "published_subjects_count": published_subjects,
+                "classes_count": classes_count,
+                "enrollments_count": enrollments_count,
+                "trails_count": trails_count,
             },
             "users": [_ser_member(m) for m in active_members],
             "admins": [_ser_member(m) for m in admins],
@@ -1597,6 +1622,241 @@ def admin_change_org_status(org_id: str):
     )
     db.session.commit()
     return jsonify(_serialize_admin_org(org)), 200
+
+
+class AdminDeleteOrgRequest(BaseModel):
+    content_action: Literal["unlink", "delete_all"] | None = None
+    target_organization_id: str | None = None
+    confirm_name: str | None = Field(default=None, max_length=200)
+
+
+@admin_blp.route("/organizations/<org_id>", methods=["DELETE"])
+@require_roles("platform_admin")
+def admin_delete_organization(org_id: str):
+    """Safely deletes an institution with explicit handling of linked courses and accounts.
+
+    User accounts (`users`) and audit history (`audit_logs`) are NEVER deleted:
+    - Memberships (`organization_memberships`) to this institution are cleanly removed.
+    - Pending invites for this institution are revoked.
+    - Linked courses/subjects/trails/competencies are either preserved (`content_action="unlink"`,
+      moved to `target_organization_id` or global scope) or purged (`content_action="delete_all"`).
+    """
+    ctx = get_current_access()
+    oid = parse_uuid(org_id, "org_id")
+    org = db.session.get(Organization, oid)
+    if org is None:
+        raise AppError("ORG_NOT_FOUND", "Instituição não encontrada.", 404)
+
+    raw_body = request.get_json(silent=True) or {}
+    if not raw_body and request.args:
+        raw_body = {
+            "content_action": request.args.get("content_action") or None,
+            "target_organization_id": request.args.get("target_organization_id") or None,
+            "confirm_name": request.args.get("confirm_name") or None,
+        }
+    payload = AdminDeleteOrgRequest.model_validate(raw_body)
+
+    members_count = int(
+        db.session.scalar(
+            select(func.count(OrganizationMembership.id)).where(
+                OrganizationMembership.organization_id == oid
+            )
+        )
+        or 0
+    )
+    classes_count = int(
+        db.session.scalar(select(func.count(ClassRoom.id)).where(ClassRoom.organization_id == oid))
+        or 0
+    )
+    courses_ids = list(
+        db.session.scalars(
+            select(DegreeProgram.id).where(DegreeProgram.organization_id == oid)
+        ).all()
+    )
+    subject_ids = list(
+        db.session.scalars(
+            select(Subject.id).where(
+                or_(
+                    Subject.organization_id == oid,
+                    Subject.degree_program_id.in_(courses_ids) if courses_ids else False,
+                )
+            )
+        ).all()
+    )
+    trails_ids = list(
+        db.session.scalars(
+            select(LearningPath.id).where(
+                or_(
+                    LearningPath.organization_id == oid,
+                    LearningPath.degree_program_id.in_(courses_ids) if courses_ids else False,
+                    LearningPath.subject_id.in_(subject_ids) if subject_ids else False,
+                )
+            )
+        ).all()
+    )
+    competency_ids = list(
+        db.session.scalars(
+            select(Competency.id).where(
+                or_(
+                    Competency.organization_id == oid,
+                    Competency.subject_id.in_(subject_ids) if subject_ids else False,
+                )
+            )
+        ).all()
+    )
+
+    has_content = bool(courses_ids or subject_ids or trails_ids or competency_ids)
+    has_dependencies = has_content or members_count > 0 or classes_count > 0
+
+    if has_dependencies and payload.content_action is None:
+        raise AppError(
+            "ORG_HAS_DEPENDENCIES",
+            (
+                "Esta instituição possui vínculos ativos. Escolha se deseja preservar os cursos "
+                "(desvincular/transferir) ou excluir tudo em cascata e confirme o nome."
+            ),
+            409,
+            details={
+                "members_count": members_count,
+                "classes_count": classes_count,
+                "courses_count": len(courses_ids),
+                "subjects_count": len(subject_ids),
+                "trails_count": len(trails_ids),
+            },
+        )
+
+    if has_dependencies:
+        expected_tokens = {org.name.strip().lower(), org.slug.strip().lower()}
+        provided_confirm = (payload.confirm_name or "").strip().lower()
+        if provided_confirm not in expected_tokens:
+            raise AppError(
+                "CONFIRMATION_REQUIRED",
+                f"Para excluir esta instituição, confirme digitando '{org.name}' ou '{org.slug}'.",
+                422,
+            )
+
+    target_org_id: uuid.UUID | None = None
+    if payload.target_organization_id:
+        if payload.content_action != "unlink":
+            raise AppError(
+                "VALIDATION_ERROR",
+                "target_organization_id só pode ser usado com content_action='unlink'.",
+                422,
+            )
+        target_org_id = parse_uuid(payload.target_organization_id, "target_organization_id")
+        if target_org_id == oid:
+            raise AppError(
+                "VALIDATION_ERROR",
+                "A instituição de destino deve ser diferente da instituição excluída.",
+                422,
+            )
+        if db.session.get(Organization, target_org_id) is None:
+            raise AppError("ORG_NOT_FOUND", "Instituição de destino não encontrada.", 404)
+
+    # 1. Revoke pending invites associated with this institution
+    db.session.execute(
+        update(UserInvite)
+        .where(UserInvite.organization_id == oid, UserInvite.status == "pending")
+        .values(status="revoked", organization_id=None)
+    )
+
+    # 2. Handle linked courses, subjects, competencies and learning paths
+    action_taken = payload.content_action or "empty_delete"
+    if has_content:
+        if payload.content_action == "unlink":
+            if courses_ids:
+                db.session.execute(
+                    update(DegreeProgram)
+                    .where(DegreeProgram.id.in_(courses_ids))
+                    .values(organization_id=target_org_id)
+                )
+            if subject_ids:
+                db.session.execute(
+                    update(Subject)
+                    .where(Subject.id.in_(subject_ids))
+                    .values(organization_id=target_org_id)
+                )
+            if competency_ids:
+                db.session.execute(
+                    update(Competency)
+                    .where(Competency.id.in_(competency_ids))
+                    .values(organization_id=target_org_id)
+                )
+            if trails_ids:
+                db.session.execute(
+                    update(LearningPath)
+                    .where(LearningPath.id.in_(trails_ids))
+                    .values(organization_id=target_org_id)
+                )
+        elif payload.content_action == "delete_all":
+            if subject_ids:
+                lesson_ids = list(
+                    db.session.scalars(
+                        select(Lesson.id)
+                        .join(Module, Module.id == Lesson.module_id)
+                        .where(Module.subject_id.in_(subject_ids))
+                    ).all()
+                )
+                purge_lessons_runtime_refs(lesson_ids)
+                db.session.execute(
+                    delete(MasteryRecord).where(MasteryRecord.subject_id.in_(subject_ids))
+                )
+            if competency_ids:
+                db.session.execute(
+                    delete(MasteryRecord).where(MasteryRecord.competency_id.in_(competency_ids))
+                )
+            if trails_ids:
+                db.session.execute(delete(LearningPath).where(LearningPath.id.in_(trails_ids)))
+            if subject_ids:
+                db.session.execute(delete(Subject).where(Subject.id.in_(subject_ids)))
+            if courses_ids:
+                db.session.execute(
+                    delete(DegreeProgram).where(DegreeProgram.id.in_(courses_ids))
+                )
+            if competency_ids:
+                db.session.execute(delete(Competency).where(Competency.id.in_(competency_ids)))
+
+    # 3. Remove institutional enrollments, classes and memberships (NEVER deletes User accounts!)
+    db.session.execute(delete(Enrollment).where(Enrollment.organization_id == oid))
+    db.session.execute(delete(ClassRoom).where(ClassRoom.organization_id == oid))
+    db.session.execute(
+        delete(OrganizationMembership).where(OrganizationMembership.organization_id == oid)
+    )
+    db.session.flush()
+
+    org_name = org.name
+    org_slug = org.slug
+    db.session.delete(org)
+
+    record_audit_log(
+        "admin.org_deleted",
+        "organization",
+        oid,
+        actor_user_id=ctx.user_id,
+        organization_id=oid,
+        metadata={
+            "name": org_name,
+            "slug": org_slug,
+            "content_action": action_taken,
+            "target_organization_id": str(target_org_id) if target_org_id else None,
+            "unlinked_members": members_count,
+            "deleted_classes": classes_count,
+            "affected_courses": len(courses_ids),
+            "affected_subjects": len(subject_ids),
+            "affected_trails": len(trails_ids),
+        },
+    )
+    db.session.commit()
+    return jsonify(
+        {
+            "message": f"Instituição '{org_name}' excluída com sucesso.",
+            "deleted_organization_id": str(oid),
+            "content_action": action_taken,
+            "unlinked_members_count": members_count,
+            "affected_courses_count": len(courses_ids),
+            "affected_subjects_count": len(subject_ids),
+        }
+    ), 200
 
 
 # ---------------------------------------------------------------------------
